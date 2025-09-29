@@ -237,13 +237,23 @@ def create_company():
     try:
         data = request.get_json()
         
+        # Log incoming data for debugging
+        print(f"Received company data: {data}")
+        
         # Validate required fields
-        if not data.get('name') or not data.get('billing_email'):
+        if not data or not data.get('name') or not data.get('billing_email'):
             return jsonify({'success': False, 'error': 'Name and billing email are required'}), 400
+        
+        # Set defaults for optional fields
+        data.setdefault('subscription_plan', 'trial')
+        data.setdefault('status', 'active')
+        data.setdefault('auto_billing', True)
+        data.setdefault('payment_method', 'card')
         
         # Add timestamp
         data['created_at'] = datetime.now().isoformat()
         
+        # Create company in database
         company_id = DatabaseManager.create_company(data)
         
         return jsonify({
@@ -252,6 +262,8 @@ def create_company():
             'company_id': company_id
         })
     except Exception as e:
+        print(f"Error creating company: {str(e)}")
+        print(f"Company data: {data if 'data' in locals() else 'No data received'}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/companies/<int:company_id>', methods=['PUT'])
