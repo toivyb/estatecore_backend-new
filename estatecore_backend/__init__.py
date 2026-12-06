@@ -94,6 +94,22 @@ def create_app(config_class=Config):
         logger.exception("Unhandled 500 error")
         return jsonify({"error": "Internal server error"}), 500
 
+    # ── Static upload serving ─────────────────────────────────────────────────
+    # Serves files saved by the maintenance photo upload endpoint.
+    # In production, proxy /uploads/ through nginx or use UPLOAD_BASE_URL to
+    # point to a CDN/object-storage URL instead.
+    import os as _os
+    from flask import send_from_directory as _sfd
+
+    _upload_root = _os.environ.get(
+        "UPLOAD_FOLDER",
+        _os.path.join(_os.path.dirname(_os.path.dirname(__file__)), "uploads"),
+    )
+
+    @app.route("/uploads/<path:filename>")
+    def serve_upload(filename):
+        return _sfd(_upload_root, filename)
+
     return app
 
 
