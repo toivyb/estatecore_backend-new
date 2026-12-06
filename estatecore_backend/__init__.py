@@ -38,7 +38,7 @@ def create_app(config_class=Config):
         app,
         origins=app.config.get("CORS_ORIGINS", ["*"]),
         supports_credentials=True,
-        allow_headers=["Content-Type", "Authorization", "X-Project-ID", "X-User-Email"],
+        allow_headers=["Content-Type", "Authorization", "X-Project-ID"],
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     )
 
@@ -178,6 +178,10 @@ def _register_blueprints(app):
     # AI Insights (lease score, delay risk, health, maintenance, utility, leakage, renewal)
     from ai_routes import ai_bp as ai_insights_bp
     app.register_blueprint(ai_insights_bp)
+
+    # Management CRUD: Properties, Tenants, Maintenance, Invoices
+    from management_routes import mgmt_bp
+    app.register_blueprint(mgmt_bp)
 
     # Schedule late-fee engine daily at 1am
     try:

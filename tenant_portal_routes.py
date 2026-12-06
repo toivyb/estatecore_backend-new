@@ -166,7 +166,35 @@ def pay_invoice(invoice_id):
 
     data   = request.get_json() or {}
     method = data.get("method", "cash")
-    amount = data.get("amount", invoice.amount_due)
+
+    # Security: include any accrued late fees in the amount owed
+    fees = LateFeeCharge.query.filter_by(invoice_id=invoice.id).all()
+    fee_total = sum(f.amount for f in fees)
+    total_due = invoice.amount_due + fee_total
+
+    amount = data.get("amount")
+    if amount is None:
+        # Caller omitted amount — tell them what they owe
+        return jsonify({
+            "error": "amount is required",
+            "amount_due":  invoice.amount_due,
+            "late_fees":   fee_total,
+            "total_due":   total_due,
+        }), 400
+
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        return jsonify({"error": "amount must be a number"}), 400
+
+    if amount < total_due:
+        return jsonify({
+            "error": "Payment rejected: amount is less than total due",
+            "amount_due":  invoice.amount_due,
+            "late_fees":   fee_total,
+            "total_due":   total_due,
+            "submitted":   amount,
+        }), 422
 
     # Record payment
     pr = PaymentRecord(

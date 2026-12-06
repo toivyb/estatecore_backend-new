@@ -1,49 +1,21 @@
 """
 Routes for the payment-based access control sub-application.
 
-Auth: X-User-Email header (simple role check via util decorator).
+Auth: JWT bearer token — same tokens issued by the main estatecore_backend.
 Models are from this sub-app's own db, NOT from the root estatecore_backend package.
 """
 from io import BytesIO
 from datetime import datetime, timedelta
-from functools import wraps
 import uuid
 
-from flask import Blueprint, request, jsonify, g, send_file
+from flask import Blueprint, request, jsonify, send_file
 from sqlalchemy import func
 
 from . import db
 from .models import InviteToken, User, Organization, Payment, LPREvent
+from .utils import require_roles
 
 main = Blueprint("main", __name__)
-
-
-# -----------------------------
-# Role-Based Access Decorator
-# -----------------------------
-def require_roles(*roles):
-    def wrapper(f):
-        @wraps(f)
-        def decorated_function(*args, **kwargs):
-            user = getattr(g, "current_user", None)
-            if not user or user.role not in roles:
-                return jsonify({"error": "Unauthorized"}), 403
-            return f(*args, **kwargs)
-        return decorated_function
-    return wrapper
-
-
-# -----------------------------
-# Auth Middleware (header-based)
-# -----------------------------
-@main.before_request
-def load_user_from_headers():
-    email = request.headers.get("X-User-Email")
-    if email:
-        user = User.query.filter_by(email=email).first()
-        g.current_user = user
-    else:
-        g.current_user = None
 
 
 # -----------------------------
