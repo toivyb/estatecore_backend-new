@@ -1,0 +1,84 @@
+"""
+Late Fee Engine
+--------------
+Runs daily (via APScheduler or cron). Finds unpaid RentInvoices that
+are past due and have not yet been charged a late fee, then creates a
+LateFeeCharge record and logs a Notification for the tenant.
+
+Usage (standalone / shell):
+    python late_fees.py
+
+Via scheduler (scheduler.py):
+    from late_fees import apply_late_fees
+    scheduler.add_job(apply_late_fees, 'cron', hour=1, minute=0)
+"""
+from datetime import date, datetime
+
+from extensions import db
+from models import RentInvoice, LateFeeCharge, Notification
+
+
+LATE_FEE_RATE = 0.05   # 5 % of amount_due
+MIN_LATE_FEE  = 25.00  # floor: never charge less than $25
+
+
+def apply_late_fees(app=None):
+    """Apply late fees to all overdue, unpaid invoices that haven't been charged yet."""
+
+    def _run():
+        today = date.today()
+        overdue = (
+            RentInvoice.query
+            .filter(
+                RentInvoice.is_paid == False,
+                RentInvoice.due_date < today,
+            )
+            .all()
+        )
+
+        charged = 0
+        for inv in overdue:
+            already = LateFeeCharge.query.filter_by(invoice_id=inv.id).first()
+            if already:
+                continue
+
+            fee = max(round(inv.amount_due * LATE_FEE_RATE, 2), MIN_LATE_FEE)
+
+            charge = LateFeeCharge(
+                invoice_id=inv.id,
+                tenant_id=inv.tenant_id,
+                amount=fee,
+                applied_at=datetime.utcnow(),
+                reason=f"Late fee ({int(LATE_FEE_RATE*100)}%) — due {inv.due_date}",
+            )
+            db.session.add(charge)
+
+            # Push an in-app notification to the tenant
+            notif = Notification(
+                user_id=inv.tenant_id,
+                title="Late Fee Applied",
+                body=(
+                    f"A ${fee:.2f} late fee was added to your "
+                    f"${inv.amount_due:.2f} invoice (due {inv.due_date})."
+                ),
+                type="late_fee",
+                is_read=False,
+                created_at=datetime.utcnow(),
+            )
+            db.session.add(notif)
+            charged += 1
+
+        db.session.commit()
+        print(f"[late_fees] {charged} late fee(s) applied — {today}")
+        return charged
+
+    if app:
+        with app.app_context():
+            return _run()
+    else:
+        return _run()
+
+
+if __name__ == "__main__":
+    from estatecore_backend import create_app
+    apply_late_fees(create_app())

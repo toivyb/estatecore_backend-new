@@ -15,6 +15,12 @@ import MaintenanceDetailScreen from '../screens/MaintenanceDetailScreen';
 import GateAccessScreen      from '../screens/GateAccessScreen';
 import TenantHomeScreen      from '../screens/TenantHomeScreen';
 
+// ── New feature screens ───────────────────────────────────────────────────────
+import NotificationsScreen   from '../screens/NotificationsScreen';
+import BroadcastScreen       from '../screens/BroadcastScreen';
+import LeasesScreen          from '../screens/LeasesScreen';
+import ReportsScreen         from '../screens/ReportsScreen';
+
 const Stack = createNativeStackNavigator();
 
 const screenOptions = {
@@ -55,6 +61,28 @@ export default function AppNavigator() {
 
         {/* Tenant (resident) screen */}
         <Stack.Screen name="TenantHome" component={TenantHomeScreen} options={{ headerShown: false }} />
+
+        {/* ── New feature screens ─────────────────────────────────────────── */}
+        <Stack.Screen
+          name="Notifications"
+          component={NotificationsScreen}
+          options={{ title: 'Notifications', headerShown: true }}
+        />
+        <Stack.Screen
+          name="Broadcast"
+          component={BroadcastScreen}
+          options={{ title: 'Send Message', headerShown: true }}
+        />
+        <Stack.Screen
+          name="Leases"
+          component={LeasesScreen}
+          options={{ title: 'Leases', headerShown: true }}
+        />
+        <Stack.Screen
+          name="Reports"
+          component={ReportsScreen}
+          options={{ title: 'Reports & Exports', headerShown: true }}
+        />
 
       </Stack.Navigator>
     </NavigationContainer>

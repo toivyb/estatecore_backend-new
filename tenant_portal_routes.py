@@ -1,0 +1,270 @@
+"""
+Tenant Self-Service Portal Routes
+-----------------------------------
+Everything a tenant needs to manage their own tenancy.
+
+GET  /portal/me              — my profile + current lease
+GET  /portal/lease           — my active lease details
+GET  /portal/invoices        — my invoices (all / unpaid)
+GET  /portal/payments        — my payment history
+POST /portal/pay/<invoice_id>— initiate a payment (triggers Stripe or marks cash pending)
+GET  /portal/maintenance     — my maintenance requests
+POST /portal/maintenance     — submit a new maintenance request
+GET  /portal/notifications   — my notifications (shortcut → notifications_routes)
+"""
+from datetime import datetime
+
+from flask import Blueprint, request, jsonify, abort
+from flask_jwt_extended import jwt_required, get_jwt_identity
+
+from extensions import db
+from models import (
+    User, Lease, RentInvoice, PaymentRecord, MaintenanceRequest,
+    Notification, LateFeeCharge, Property
+)
+
+portal_bp = Blueprint("portal", __name__)
+
+
+def _get_tenant():
+    uid = int(get_jwt_identity())
+    user = User.query.get_or_404(uid)
+    if user.role != "tenant":
+        abort(403, description="Tenant portal is for tenants only")
+    return user
+
+
+# ─── My Profile + Lease Summary ──────────────────────────────────────────────
+
+@portal_bp.route("/portal/me", methods=["GET"])
+@jwt_required()
+def me():
+    tenant = _get_tenant()
+    lease  = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
+    prop   = Property.query.get(lease.property_id) if lease else None
+
+    unpaid_count = RentInvoice.query.filter_by(tenant_id=tenant.id, is_paid=False).count()
+    open_requests = MaintenanceRequest.query.filter(
+        MaintenanceRequest.tenant_id == tenant.id,
+        MaintenanceRequest.status.in_(["Pending", "In Progress"]),
+    ).count()
+    unread_notifs = Notification.query.filter_by(
+        user_id=tenant.id, is_read=False
+    ).count()
+
+    return jsonify({
+        "id":            tenant.id,
+        "name":          tenant.name,
+        "email":         tenant.email,
+        "plate":         tenant.plate,
+        "lease": {
+            "id":           lease.id,
+            "unit":         lease.unit_number,
+            "property":     prop.name if prop else None,
+            "address":      prop.address if prop else None,
+            "monthly_rent": lease.monthly_rent,
+            "deposit":      lease.deposit_amount,
+            "start_date":   lease.start_date.isoformat(),
+            "end_date":     lease.end_date.isoformat() if lease.end_date else None,
+            "is_active":    lease.is_active,
+        } if lease else None,
+        "unpaid_invoices":   unpaid_count,
+        "open_requests":     open_requests,
+        "unread_notifications": unread_notifs,
+    })
+
+
+# ─── Lease Detail ────────────────────────────────────────────────────────────
+
+@portal_bp.route("/portal/lease", methods=["GET"])
+@jwt_required()
+def lease_detail():
+    tenant = _get_tenant()
+    lease  = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
+    if not lease:
+        return jsonify({"lease": None, "msg": "No active lease found"}), 200
+    prop = Property.query.get(lease.property_id)
+    return jsonify({
+        "id":           lease.id,
+        "unit":         lease.unit_number,
+        "property":     prop.name if prop else None,
+        "address":      prop.address if prop else None,
+        "monthly_rent": lease.monthly_rent,
+        "deposit":      lease.deposit_amount,
+        "start_date":   lease.start_date.isoformat(),
+        "end_date":     lease.end_date.isoformat() if lease.end_date else None,
+        "is_active":    lease.is_active,
+        "notes":        lease.notes,
+    })
+
+
+# ─── Invoices ────────────────────────────────────────────────────────────────
+
+@portal_bp.route("/portal/invoices", methods=["GET"])
+@jwt_required()
+def invoices():
+    tenant   = _get_tenant()
+    paid_q   = request.args.get("paid")  # ?paid=false for unpaid only
+    q        = RentInvoice.query.filter_by(tenant_id=tenant.id)
+    if paid_q == "false":
+        q = q.filter_by(is_paid=False)
+    invs = q.order_by(RentInvoice.due_date.desc()).all()
+
+    result = []
+    for inv in invs:
+        fees = LateFeeCharge.query.filter_by(invoice_id=inv.id).all()
+        fee_total = sum(f.amount for f in fees)
+        result.append({
+            "id":          inv.id,
+            "amount_due":  inv.amount_due,
+            "late_fees":   fee_total,
+            "total_due":   inv.amount_due + fee_total,
+            "due_date":    inv.due_date.isoformat(),
+            "is_paid":     inv.is_paid,
+            "created_at":  inv.created_at.isoformat(),
+        })
+    return jsonify(result)
+
+
+# ─── Payment History ─────────────────────────────────────────────────────────
+
+@portal_bp.route("/portal/payments", methods=["GET"])
+@jwt_required()
+def payment_history():
+    tenant = _get_tenant()
+    pays   = (
+        PaymentRecord.query
+        .filter_by(tenant_id=tenant.id)
+        .order_by(PaymentRecord.payment_date.desc())
+        .limit(50)
+        .all()
+    )
+    return jsonify([{
+        "id":           p.id,
+        "invoice_id":   p.invoice_id,
+        "amount_paid":  p.amount_paid,
+        "method":       p.method,
+        "payment_date": p.payment_date.isoformat(),
+    } for p in pays])
+
+
+# ─── Pay Invoice (cash / pending) ────────────────────────────────────────────
+
+@portal_bp.route("/portal/pay/<int:invoice_id>", methods=["POST"])
+@jwt_required()
+def pay_invoice(invoice_id):
+    """
+    Mark an invoice as paid via cash / bank transfer.
+    For card payments, use the Stripe routes (/payments/checkout).
+    Body: { "method": "cash" | "bank_transfer", "amount": float (optional) }
+    """
+    tenant  = _get_tenant()
+    invoice = RentInvoice.query.filter_by(id=invoice_id, tenant_id=tenant.id).first_or_404()
+
+    if invoice.is_paid:
+        return jsonify({"msg": "Invoice already paid"}), 400
+
+    data   = request.get_json() or {}
+    method = data.get("method", "cash")
+    amount = data.get("amount", invoice.amount_due)
+
+    # Record payment
+    pr = PaymentRecord(
+        tenant_id    = tenant.id,
+        invoice_id   = invoice.id,
+        amount_paid  = amount,
+        payment_date = datetime.utcnow(),
+        method       = method,
+    )
+    invoice.is_paid = True
+    db.session.add(pr)
+
+    # Notify tenant
+    notif = Notification(
+        user_id    = tenant.id,
+        title      = "Payment Recorded",
+        body       = f"${amount:.2f} payment received for invoice #{invoice.id}.",
+        type       = "payment",
+        is_read    = False,
+        created_at = datetime.utcnow(),
+    )
+    db.session.add(notif)
+    db.session.commit()
+
+    return jsonify({"msg": "Payment recorded", "payment_id": pr.id}), 201
+
+
+# ─── My Maintenance Requests ─────────────────────────────────────────────────
+
+@portal_bp.route("/portal/maintenance", methods=["GET"])
+@jwt_required()
+def list_maintenance():
+    tenant = _get_tenant()
+    reqs   = (
+        MaintenanceRequest.query
+        .filter_by(tenant_id=tenant.id)
+        .order_by(MaintenanceRequest.created_at.desc())
+        .all()
+    )
+    return jsonify([{
+        "id":          r.id,
+        "title":       r.title,
+        "description": r.description,
+        "status":      r.status,
+        "photo_url":   r.photo_url,
+        "created_at":  r.created_at.isoformat(),
+    } for r in reqs])
+
+
+@portal_bp.route("/portal/maintenance", methods=["POST"])
+@jwt_required()
+def submit_maintenance():
+    """
+    Body: { "title": str, "description": str, "property_id": int, "photo_url": str (opt) }
+    """
+    tenant = _get_tenant()
+    data   = request.get_json() or {}
+
+    title   = data.get("title", "").strip()
+    desc    = data.get("description", "").strip()
+    prop_id = data.get("property_id")
+
+    if not title:
+        return jsonify({"error": "title required"}), 400
+
+    # If no property supplied, try to get it from active lease
+    if not prop_id:
+        lease = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
+        prop_id = lease.property_id if lease else None
+
+    if not prop_id:
+        return jsonify({"error": "property_id required (or have an active lease)"}), 400
+
+    req = MaintenanceRequest(
+        tenant_id   = tenant.id,
+        property_id = prop_id,
+        title       = title,
+        description = desc,
+        status      = "Pending",
+        photo_url   = data.get("photo_url"),
+        created_at  = datetime.utcnow(),
+    )
+    db.session.add(req)
+
+    # Notify the tenant that their request was received
+    notif = Notification(
+        user_id    = tenant.id,
+        title      = "Maintenance Request Submitted",
+        body       = f"Your request '{title}' was received and will be reviewed shortly.",
+        type       = "maintenance",
+        is_read    = False,
+        created_at = datetime.utcnow(),
+    )
+    db.session.add(notif)
+    db.session.commit()
+
+    return jsonify({
+        "msg":        "Request submitted",
+        "request_id": req.id,
+        "status":     req.status,
+    }), 201

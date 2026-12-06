@@ -145,3 +145,83 @@ class TrainingLog(db.Model):
     model_name = db.Column(db.String(100), unique=True, nullable=False)
     last_trained = db.Column(db.DateTime, nullable=True)
     is_enabled = db.Column(db.Boolean, default=True)
+
+
+# ─────────────────────────── NEW: NOTIFICATIONS ──────────────────────────────
+
+class Notification(db.Model):
+    """In-app notification for a user (tenant or admin)."""
+    __tablename__ = "notification"
+    id         = db.Column(db.Integer, primary_key=True)
+    user_id    = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    title      = db.Column(db.String(255), nullable=False)
+    body       = db.Column(db.Text, nullable=False)
+    type       = db.Column(db.String(64), default="info")  # info, late_fee, maintenance, announcement, payment
+    is_read    = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    user = db.relationship("User", backref="notifications")
+
+    def __repr__(self):
+        return f"<Notification uid={self.user_id} type={self.type} read={self.is_read}>"
+
+
+class BroadcastMessage(db.Model):
+    """Log of admin-sent bulk messages to tenants."""
+    __tablename__ = "broadcast_message"
+    id              = db.Column(db.Integer, primary_key=True)
+    sender_id       = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    title           = db.Column(db.String(255), nullable=False)
+    body            = db.Column(db.Text, nullable=False)
+    type            = db.Column(db.String(64), default="announcement")
+    property_id     = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=True)
+    recipient_count = db.Column(db.Integer, default=0)
+    sent_at         = db.Column(db.DateTime, default=datetime.utcnow)
+
+    sender = db.relationship("User", backref="broadcasts_sent")
+
+    def __repr__(self):
+        return f"<BroadcastMessage id={self.id} to={self.recipient_count} tenants>"
+
+
+# ─────────────────────────── NEW: LATE FEES ──────────────────────────────────
+
+class LateFeeCharge(db.Model):
+    """Tracks individual late fee charges applied to overdue invoices."""
+    __tablename__ = "late_fee_charge"
+    id         = db.Column(db.Integer, primary_key=True)
+    invoice_id = db.Column(db.Integer, db.ForeignKey("rent_invoice.id"), nullable=False)
+    tenant_id  = db.Column(db.Integer, db.ForeignKey("user.id"),        nullable=False)
+    amount     = db.Column(db.Float, nullable=False)
+    reason     = db.Column(db.String(255))
+    applied_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    invoice = db.relationship("RentInvoice", backref="late_fee_charges")
+    tenant  = db.relationship("User",        backref="late_fee_charges")
+
+    def __repr__(self):
+        return f"<LateFeeCharge inv={self.invoice_id} amount={self.amount}>"
+
+
+# ─────────────────────────── NEW: LEASE ──────────────────────────────────────
+
+class Lease(db.Model):
+    """Formal lease agreement between a tenant and a property."""
+    __tablename__ = "lease"
+    id              = db.Column(db.Integer, primary_key=True)
+    tenant_id       = db.Column(db.Integer, db.ForeignKey("user.id"),     nullable=False)
+    property_id     = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False)
+    unit_number     = db.Column(db.String(32))
+    monthly_rent    = db.Column(db.Float,   nullable=False)
+    deposit_amount  = db.Column(db.Float,   default=0.0)
+    start_date      = db.Column(db.Date,    nullable=False)
+    end_date        = db.Column(db.Date,    nullable=True)   # None = month-to-month
+    is_active       = db.Column(db.Boolean, default=True)
+    notes           = db.Column(db.Text,    nullable=True)
+    created_at      = db.Column(db.DateTime, default=datetime.utcnow)
+
+    tenant   = db.relationship("User",     backref="leases")
+    property = db.relationship("Property", backref="leases")
+
+    def __repr__(self):
+        return f"<Lease tenant={self.tenant_id} prop={self.property_id} unit={self.unit_number}>"

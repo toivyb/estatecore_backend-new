@@ -82,3 +82,52 @@ export const dashboardService = {
   getMetrics: () => apiClient.get('/dashboard/metrics'),
   getSummary: () => apiClient.get('/dashboard/summary'),
 };
+
+// ══════════════════════════════════════════════
+// NOTIFICATION SERVICE
+// ══════════════════════════════════════════════
+export const notificationService = {
+  getAll:        ()      => apiClient.get('/notifications'),
+  markRead:      (id)    => apiClient.post(`/notifications/${id}/read`, {}),
+  markAllRead:   ()      => apiClient.post('/notifications/read-all', {}),
+  delete:        (id)    => apiClient.delete(`/notifications/${id}`),
+
+  // Admin broadcast
+  broadcast:     (data)  => apiClient.post('/messages/broadcast', data),
+  getBroadcasts: ()      => apiClient.get('/messages'),
+};
+
+// ══════════════════════════════════════════════
+// LEASE SERVICE
+// ══════════════════════════════════════════════
+export const leaseService = {
+  getAll:      (activeOnly = true) =>
+    apiClient.get(`/leases?active=${activeOnly}`),
+  getById:     (id)       => apiClient.get(`/leases/${id}`),
+  create:      (data)     => apiClient.post('/leases', data),
+  update:      (id, data) => apiClient.patch(`/leases/${id}`, data),
+  deactivate:  (id)       => apiClient.delete(`/leases/${id}`),
+  getExpiring: (days = 30) => apiClient.get(`/leases/expiring?days=${days}`),
+};
+
+// ══════════════════════════════════════════════
+// REPORT SERVICE
+// ══════════════════════════════════════════════
+export const reportService = {
+  getSummary: () => apiClient.get('/reports/summary'),
+  // CSV/PDF downloads open in browser (see ReportsScreen.js)
+};
+
+// ══════════════════════════════════════════════
+// TENANT PORTAL (self-service, tenant role)
+// ══════════════════════════════════════════════
+export const portalService = {
+  getMe:              ()            => apiClient.get('/portal/me'),
+  getLease:           ()            => apiClient.get('/portal/lease'),
+  getInvoices:        (unpaidOnly)  =>
+    apiClient.get(`/portal/invoices${unpaidOnly ? '?paid=false' : ''}`),
+  getPayments:        ()            => apiClient.get('/portal/payments'),
+  payInvoice:         (id, data)    => apiClient.post(`/portal/pay/${id}`, data),
+  getMaintenance:     ()            => apiClient.get('/portal/maintenance'),
+  submitMaintenance:  (data)        => apiClient.post('/portal/maintenance', data),
+};
