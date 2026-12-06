@@ -27,3 +27,7 @@ class Config:
 
     # Base URL used to construct invitation links (without trailing slash).
     BASE_URL = os.environ.get("BASE_URL")  # e.g. "http://localhost:5050"
+
+    # JWT — must match the JWT_SECRET_KEY used by the main estatecore app so
+    # tokens issued there are accepted here.
+    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "change-me-in-production")

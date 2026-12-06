@@ -11,19 +11,17 @@ GET  /leases/expiring          — leases expiring in next 30 days (renewal aler
 from datetime import date, datetime, timedelta
 
 from flask import Blueprint, request, jsonify, abort
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import jwt_required
 
 from extensions import db
 from models import Lease, User, Property, Notification
+from decorators import get_current_user, org_scope, ADMIN_ROLES
 
 lease_bp = Blueprint("leases", __name__)
 
-ADMIN_ROLES = {"super_admin", "property_manager", "property_admin"}
-
 
 def _check_admin():
-    uid  = int(get_jwt_identity())
-    user = User.query.get_or_404(uid)
+    user = get_current_user()
     if user.role not in ADMIN_ROLES:
         abort(403)
     return user
@@ -53,9 +51,9 @@ def _serialize(lease):
 @lease_bp.route("/leases", methods=["GET"])
 @jwt_required()
 def list_leases():
-    _check_admin()
+    user = _check_admin()
     active_only = request.args.get("active", "true").lower() == "true"
-    q = Lease.query
+    q = org_scope(Lease.query, Lease, user)
     if active_only:
         q = q.filter_by(is_active=True)
     leases = q.order_by(Lease.end_date.asc().nullslast()).all()
@@ -65,13 +63,22 @@ def list_leases():
 @lease_bp.route("/leases", methods=["POST"])
 @jwt_required()
 def create_lease():
-    _check_admin()
+    user = _check_admin()
     data = request.get_json() or {}
 
     required = ["tenant_id", "property_id", "monthly_rent", "start_date"]
     for f in required:
         if f not in data:
             return jsonify({"error": f"{f} required"}), 400
+
+    # Verify tenant + property belong to same org
+    tenant = User.query.get(data["tenant_id"])
+    prop   = Property.query.get(data["property_id"])
+    if user.role != "super_admin":
+        if not tenant or tenant.org_id != user.org_id:
+            return jsonify({"error": "Tenant not in your organisation"}), 403
+        if not prop or prop.org_id != user.org_id:
+            return jsonify({"error": "Property not in your organisation"}), 403
 
     # Deactivate any existing active lease for this tenant
     old = Lease.query.filter_by(tenant_id=data["tenant_id"], is_active=True).first()
@@ -88,6 +95,7 @@ def create_lease():
         end_date       = date.fromisoformat(data["end_date"]) if data.get("end_date") else None,
         is_active      = True,
         notes          = data.get("notes"),
+        org_id         = user.org_id,
     )
     db.session.add(lease)
 
@@ -112,16 +120,16 @@ def create_lease():
 @lease_bp.route("/leases/<int:lid>", methods=["GET"])
 @jwt_required()
 def get_lease(lid):
-    _check_admin()
-    lease = Lease.query.get_or_404(lid)
+    user  = _check_admin()
+    lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
     return jsonify(_serialize(lease))
 
 
 @lease_bp.route("/leases/<int:lid>", methods=["PATCH"])
 @jwt_required()
 def update_lease(lid):
-    _check_admin()
-    lease = Lease.query.get_or_404(lid)
+    user  = _check_admin()
+    lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
     data  = request.get_json() or {}
 
     if "monthly_rent"   in data: lease.monthly_rent   = data["monthly_rent"]
@@ -139,8 +147,8 @@ def update_lease(lid):
 @lease_bp.route("/leases/<int:lid>", methods=["DELETE"])
 @jwt_required()
 def deactivate_lease(lid):
-    _check_admin()
-    lease = Lease.query.get_or_404(lid)
+    user  = _check_admin()
+    lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
     lease.is_active = False
     db.session.commit()
     return jsonify({"msg": "Lease deactivated"})
@@ -150,14 +158,14 @@ def deactivate_lease(lid):
 @jwt_required()
 def expiring_leases():
     """Return leases expiring within the next 30 days (renewal alert)."""
-    _check_admin()
+    user   = _check_admin()
     days   = int(request.args.get("days", 30))
     today  = date.today()
     cutoff = today + timedelta(days=days)
 
-    leases = Lease.query.filter(
-        Lease.is_active == True,
-        Lease.end_date  != None,
+    leases = org_scope(Lease.query, Lease, user).filter(
+        Lease.is_active == True,   # noqa: E712
+        Lease.end_date  != None,   # noqa: E711
         Lease.end_date  >= today,
         Lease.end_date  <= cutoff,
     ).order_by(Lease.end_date.asc()).all()
