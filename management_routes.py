@@ -109,6 +109,82 @@ def _property_dict(p):
     }
 
 
+@mgmt_bp.route("/properties/<int:pid>/financials", methods=["GET"])
+@jwt_required()
+@admin_required
+def property_financials(pid):
+    """
+    GET /properties/<id>/financials?from=YYYY-MM-DD&to=YYYY-MM-DD
+    Returns collected, outstanding, and expenses (expenses always 0 — no expense model yet).
+    """
+    user = get_current_user()
+    prop = org_scope(Property.query, Property, user).filter_by(id=pid).first_or_404()
+
+    from datetime import date
+    from_s = request.args.get("from")
+    to_s   = request.args.get("to")
+
+    inv_q = RentInvoice.query.filter_by(property_id=pid)
+    if from_s:
+        try:
+            inv_q = inv_q.filter(RentInvoice.due_date >= date.fromisoformat(from_s))
+        except ValueError:
+            pass
+    if to_s:
+        try:
+            inv_q = inv_q.filter(RentInvoice.due_date <= date.fromisoformat(to_s))
+        except ValueError:
+            pass
+
+    paid_ids   = [i.id for i in inv_q.filter_by(is_paid=True).all()]
+    outstanding = sum(i.amount_due for i in inv_q.filter_by(is_paid=False).all())
+
+    from models import PaymentRecord
+    collected = db.session.query(
+        db.func.coalesce(db.func.sum(PaymentRecord.amount_paid), 0.0)
+    ).filter(PaymentRecord.invoice_id.in_(paid_ids)).scalar() if paid_ids else 0.0
+
+    return jsonify({
+        "property_id": pid,
+        "collected":   float(collected),
+        "outstanding": float(outstanding),
+        "expenses":    0.0,   # no expense tracking model yet
+    })
+
+
+@mgmt_bp.route("/properties/<int:pid>/units", methods=["GET"])
+@jwt_required()
+@admin_required
+def property_units(pid):
+    """
+    GET /properties/<id>/units
+    Returns list of unit objects derived from active leases for this property.
+    """
+    user = get_current_user()
+    org_scope(Property.query, Property, user).filter_by(id=pid).first_or_404()
+
+    leases = Lease.query.filter_by(property_id=pid).all()
+    occupied_units = {l.unit_number for l in leases if l.is_active}
+
+    # Build a list from leases; if no leases, return empty list
+    seen = set()
+    units = []
+    for l in leases:
+        key = l.unit_number or str(l.id)
+        if key in seen:
+            continue
+        seen.add(key)
+        units.append({
+            "unit_number": l.unit_number,
+            "occupied":    l.is_active,
+            "tenant_id":   l.tenant_id if l.is_active else None,
+            "monthly_rent": float(l.monthly_rent),
+            "lease_id":    l.id,
+        })
+
+    return jsonify(units)
+
+
 # ═══════════════════════════════════════════════════════════════════
 # TENANTS
 # ═══════════════════════════════════════════════════════════════════
@@ -249,6 +325,39 @@ def _tenant_dict(t):
     }
 
 
+@mgmt_bp.route("/tenants/<int:tid>/payments", methods=["GET"])
+@jwt_required()
+@admin_required
+def tenant_payment_history(tid):
+    """
+    GET /tenants/<id>/payments
+    Returns the payment history for a specific tenant (admin view).
+    """
+    from models import PaymentRecord
+    user = get_current_user()
+    # Confirm tenant is in this admin's org
+    org_scope(
+        User.query.filter_by(role="tenant"),
+        User,
+        user,
+    ).filter_by(id=tid).first_or_404()
+
+    pays = (
+        PaymentRecord.query
+        .filter_by(tenant_id=tid)
+        .order_by(PaymentRecord.payment_date.desc())
+        .limit(100)
+        .all()
+    )
+    return jsonify([{
+        "id":           p.id,
+        "invoice_id":   p.invoice_id,
+        "amount_paid":  p.amount_paid,
+        "method":       p.method,
+        "payment_date": p.payment_date.isoformat(),
+    } for p in pays])
+
+
 # ═══════════════════════════════════════════════════════════════════
 # MAINTENANCE (admin view)
 # ═══════════════════════════════════════════════════════════════════
@@ -273,11 +382,19 @@ def list_maintenance():
         ]
         q = q.filter(MaintenanceRequest.property_id.in_(prop_ids))
 
-    # Optional filters
+    # Optional filters.
+    # Mobile sends lowercase slugs: open → Pending, in_progress → In Progress, resolved → Resolved
+    _STATUS_MAP = {
+        "open":        "Pending",
+        "in_progress": "In Progress",
+        "resolved":    "Resolved",
+        "cancelled":   "Cancelled",
+    }
     status_f = request.args.get("status")
     prop_f   = request.args.get("property_id")
-    if status_f:
-        q = q.filter(MaintenanceRequest.status == status_f)
+    if status_f and status_f != "all":
+        mapped = _STATUS_MAP.get(status_f.lower(), status_f)
+        q = q.filter(MaintenanceRequest.status == mapped)
     if prop_f:
         q = q.filter(MaintenanceRequest.property_id == int(prop_f))
 
@@ -290,6 +407,79 @@ def list_maintenance():
 @admin_required
 def get_maintenance(rid):
     req = _maint_scoped(rid)
+    return jsonify(_maint_dict(req))
+
+
+@mgmt_bp.route("/maintenance", methods=["POST"])
+@jwt_required()
+@admin_required
+def create_maintenance():
+    """
+    Admin can create a maintenance request on behalf of a tenant.
+    Body: { "tenant_id": int, "property_id": int, "title": str,
+            "description": str, "status": str (opt) }
+    """
+    user = get_current_user()
+    data = request.get_json() or {}
+
+    title   = data.get("title", "").strip()
+    desc    = data.get("description", "").strip()
+    tid     = data.get("tenant_id")
+    prop_id = data.get("property_id")
+
+    if not title:
+        return jsonify({"error": "title is required"}), 400
+    if not tid or not prop_id:
+        return jsonify({"error": "tenant_id and property_id are required"}), 400
+
+    # Verify the property belongs to the admin's org
+    prop = Property.query.get_or_404(prop_id)
+    if user.role != "super_admin" and user.org_id and prop.org_id != user.org_id:
+        abort(403)
+
+    status_raw = data.get("status", "Pending")
+    req = MaintenanceRequest(
+        tenant_id   = tid,
+        property_id = prop_id,
+        title       = title,
+        description = desc,
+        status      = status_raw,
+        photo_url   = data.get("photo_url"),
+        created_at  = datetime.utcnow(),
+    )
+    db.session.add(req)
+    db.session.commit()
+    return jsonify(_maint_dict(req)), 201
+
+
+@mgmt_bp.route("/maintenance/<int:rid>", methods=["PUT", "PATCH"])
+@jwt_required()
+@admin_required
+def update_maintenance(rid):
+    """
+    Update any field of a maintenance request.
+    Body: { "title": str, "description": str, "status": str, "photo_url": str }
+    """
+    req  = _maint_scoped(rid)
+    data = request.get_json() or {}
+
+    if "title" in data:
+        req.title = data["title"].strip()
+    if "description" in data:
+        req.description = data["description"].strip()
+    if "photo_url" in data:
+        req.photo_url = data["photo_url"]
+    if "status" in data:
+        allowed = {"Pending", "In Progress", "Resolved", "Cancelled"}
+        # Accept both slugs and raw values
+        _STATUS_MAP = {"open": "Pending", "in_progress": "In Progress",
+                       "resolved": "Resolved", "cancelled": "Cancelled"}
+        mapped = _STATUS_MAP.get(data["status"].lower(), data["status"])
+        if mapped not in allowed:
+            return jsonify({"error": f"status must be one of {sorted(allowed)}"}), 400
+        req.status = mapped
+
+    db.session.commit()
     return jsonify(_maint_dict(req))
 
 
@@ -343,14 +533,25 @@ def _maint_scoped(rid):
     return req
 
 
+def _status_slug(status):
+    """Convert DB status ('In Progress') → mobile slug ('in_progress')."""
+    return (status or "").lower().replace(" ", "_")
+
+
 def _maint_dict(r):
+    # Look up the unit number from the active lease for this tenant+property
+    lease = Lease.query.filter_by(
+        tenant_id=r.tenant_id, property_id=r.property_id, is_active=True
+    ).first()
     return {
         "id":          r.id,
         "tenant_id":   r.tenant_id,
         "property_id": r.property_id,
         "title":       r.title,
         "description": r.description,
-        "status":      r.status,
+        "status":      _status_slug(r.status),   # mobile expects 'open'/'in_progress'/'resolved'
+        "status_raw":  r.status,                 # human-readable for display
+        "unit":        lease.unit_number if lease else None,
         "photo_url":   r.photo_url,
         "created_at":  r.created_at.isoformat(),
     }
@@ -453,3 +654,101 @@ def _invoice_dict(i):
         "org_id":      i.org_id,
         "created_at":  i.created_at.isoformat(),
     }
+
+
+# ═══════════════════════════════════════════════════════════════════
+# PAYMENT CLAIMS (admin confirm / reject)
+# ═══════════════════════════════════════════════════════════════════
+
+@mgmt_bp.route("/payments/pending", methods=["GET"])
+@jwt_required()
+@admin_required
+def list_pending_payments():
+    """
+    GET /payments/pending
+    List all cash/bank payment claims awaiting admin confirmation.
+    """
+    from models import PaymentRecord
+    user = get_current_user()
+
+    q = PaymentRecord.query.filter_by(status="pending")
+    if user.role != "super_admin":
+        if not user.org_id:
+            return jsonify([])
+        # Scope via invoice → property → org
+        org_inv_ids = [
+            i.id for i in org_scope(RentInvoice.query, RentInvoice, user).all()
+        ]
+        q = q.filter(PaymentRecord.invoice_id.in_(org_inv_ids))
+
+    pays = q.order_by(PaymentRecord.payment_date.desc()).all()
+    return jsonify([{
+        "id":           p.id,
+        "tenant_id":    p.tenant_id,
+        "invoice_id":   p.invoice_id,
+        "amount_paid":  p.amount_paid,
+        "method":       p.method,
+        "payment_date": p.payment_date.isoformat(),
+        "status":       p.status,
+    } for p in pays])
+
+
+@mgmt_bp.route("/payments/<int:pid>/confirm", methods=["POST"])
+@jwt_required()
+@admin_required
+def confirm_payment(pid):
+    """
+    POST /payments/<id>/confirm
+    Admin confirms a pending cash/bank claim — marks invoice as paid.
+    Body: { "action": "confirm" | "reject", "note": str (opt) }
+    """
+    from models import PaymentRecord
+    user = get_current_user()
+    pay  = PaymentRecord.query.get_or_404(pid)
+
+    if pay.status != "pending":
+        return jsonify({"error": f"Payment is already '{pay.status}'"}), 400
+
+    # Check org scope via invoice
+    if user.role != "super_admin" and user.org_id:
+        inv_check = org_scope(RentInvoice.query, RentInvoice, user).filter_by(id=pay.invoice_id).first()
+        if not inv_check:
+            abort(404)
+
+    data   = request.get_json() or {}
+    action = data.get("action", "confirm").lower()
+
+    if action not in ("confirm", "reject"):
+        return jsonify({"error": "action must be 'confirm' or 'reject'"}), 400
+
+    pay.status = "confirmed" if action == "confirm" else "rejected"
+
+    if action == "confirm" and pay.invoice_id:
+        inv = RentInvoice.query.get(pay.invoice_id)
+        if inv:
+            inv.is_paid = True
+
+    # Notify tenant
+    tenant_id = pay.tenant_id
+    note = data.get("note", "")
+    if action == "confirm":
+        title = "Payment Confirmed"
+        body  = f"Your ${pay.amount_paid:.2f} payment for invoice #{pay.invoice_id} has been confirmed."
+    else:
+        title = "Payment Rejected"
+        body  = f"Your ${pay.amount_paid:.2f} payment claim for invoice #{pay.invoice_id} was rejected."
+        if note:
+            body += f" Reason: {note}"
+
+    notif = Notification(
+        user_id    = tenant_id,
+        title      = title,
+        body       = body,
+        type       = "payment",
+        is_read    = False,
+        created_at = datetime.utcnow(),
+    )
+    db.session.add(notif)
+    db.session.commit()
+
+    return jsonify({"msg": f"Payment {action}ed", "payment_id": pid, "status": pay.status})

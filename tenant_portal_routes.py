@@ -196,22 +196,34 @@ def pay_invoice(invoice_id):
             "submitted":   amount,
         }), 422
 
-    # Record payment
+    # Card payments go through Stripe; this route is cash/bank only.
+    # Cash/bank payments are PENDING until an admin confirms money was received.
+    # We never mark is_paid=True here — that happens when admin confirms.
+    MANUAL_METHODS = {"cash", "bank_transfer", "bank transfer", "cheque", "check"}
+    if method.lower() not in MANUAL_METHODS:
+        return jsonify({
+            "error": "Use the Stripe payment route (/payments/checkout) for card payments.",
+            "hint":  "Accepted methods for this route: cash, bank_transfer, cheque",
+        }), 400
+
     pr = PaymentRecord(
         tenant_id    = tenant.id,
         invoice_id   = invoice.id,
         amount_paid  = amount,
         payment_date = datetime.utcnow(),
         method       = method,
+        status       = "pending",   # admin must confirm before invoice is marked paid
     )
-    invoice.is_paid = True
     db.session.add(pr)
 
-    # Notify tenant
+    # Notify tenant that claim was received (not confirmed yet)
     notif = Notification(
         user_id    = tenant.id,
-        title      = "Payment Recorded",
-        body       = f"${amount:.2f} payment received for invoice #{invoice.id}.",
+        title      = "Payment Claim Received",
+        body       = (
+            f"Your ${amount:.2f} {method} payment claim for invoice #{invoice.id} "
+            f"is pending admin confirmation. You will be notified when it is verified."
+        ),
         type       = "payment",
         is_read    = False,
         created_at = datetime.utcnow(),
@@ -219,7 +231,11 @@ def pay_invoice(invoice_id):
     db.session.add(notif)
     db.session.commit()
 
-    return jsonify({"msg": "Payment recorded", "payment_id": pr.id}), 201
+    return jsonify({
+        "msg":        "Payment claim recorded — awaiting admin confirmation",
+        "payment_id": pr.id,
+        "status":     "pending",
+    }), 201
 
 
 # ─── My Maintenance Requests ─────────────────────────────────────────────────

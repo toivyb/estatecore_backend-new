@@ -1,4 +1,4 @@
-﻿"""
+"""
 Application configuration.
 
 This file defines a simple configuration class for the Flask application.  You
@@ -30,4 +30,5 @@ class Config:
 
     # JWT — must match the JWT_SECRET_KEY used by the main estatecore app so
     # tokens issued there are accepted here.
-    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "change-me-in-production")
+    # NO fallback: if the env var is missing the app will raise at startup.
+    JWT_SECRET_KEY = os.environ["JWT_SECRET_KEY"]
