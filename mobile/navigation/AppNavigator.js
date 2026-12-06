@@ -21,6 +21,11 @@ import BroadcastScreen       from '../screens/BroadcastScreen';
 import LeasesScreen          from '../screens/LeasesScreen';
 import ReportsScreen         from '../screens/ReportsScreen';
 
+// ── AI Insight screens ────────────────────────────────────────────────────────
+import AIInsightsScreen      from '../screens/AIInsightsScreen';
+import PropertyInsightScreen from '../screens/PropertyInsightScreen';
+import TenantInsightScreen   from '../screens/TenantInsightScreen';
+
 const Stack = createNativeStackNavigator();
 
 const screenOptions = {
@@ -82,6 +87,23 @@ export default function AppNavigator() {
           name="Reports"
           component={ReportsScreen}
           options={{ title: 'Reports & Exports', headerShown: true }}
+        />
+
+        {/* ── AI Insight screens ──────────────────────────────────────────── */}
+        <Stack.Screen
+          name="AIInsights"
+          component={AIInsightsScreen}
+          options={{ title: 'AI Insights', headerShown: true }}
+        />
+        <Stack.Screen
+          name="PropertyInsight"
+          component={PropertyInsightScreen}
+          options={{ title: 'Property Analysis', headerShown: true }}
+        />
+        <Stack.Screen
+          name="TenantInsight"
+          component={TenantInsightScreen}
+          options={{ title: 'Tenant Analysis', headerShown: true }}
         />
 
       </Stack.Navigator>

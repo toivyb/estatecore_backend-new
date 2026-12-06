@@ -131,3 +131,23 @@ export const portalService = {
   getMaintenance:     ()            => apiClient.get('/portal/maintenance'),
   submitMaintenance:  (data)        => apiClient.post('/portal/maintenance', data),
 };
+
+// ══════════════════════════════════════════════
+// AI INSIGHTS SERVICE
+// ══════════════════════════════════════════════
+export const aiService = {
+  // Tenant insights
+  tenantScore:   (tid)  => apiClient.get(`/ai/tenant/${tid}/lease-score`),
+  tenantRisk:    (tid)  => apiClient.get(`/ai/tenant/${tid}/delay-risk`),
+  tenantRenewal: (tid)  => apiClient.get(`/ai/tenant/${tid}/renewal`),
+
+  // Property insights
+  propertyHealth:      (pid) => apiClient.get(`/ai/property/${pid}/health`),
+  propertyMaintenance: (pid) => apiClient.get(`/ai/property/${pid}/maintenance`),
+  propertyUtility:     (pid) => apiClient.get(`/ai/property/${pid}/utility`),
+  propertyLeakage:     (pid) => apiClient.get(`/ai/property/${pid}/leakage`),
+
+  // Portfolio
+  portfolioLeakage: () => apiClient.get('/ai/portfolio/leakage'),
+  dashboard:        () => apiClient.get('/ai/dashboard'),
+};
