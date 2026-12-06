@@ -98,10 +98,14 @@ export default function DashboardScreen({ navigation }) {
           {/* Nav tiles */}
           <Text style={styles.sectionLabel}>Manage</Text>
           {[
-            { label: '🏢  Properties', screen: 'Properties', color: '#1e2a45' },
-            { label: '👥  Tenants',    screen: 'Tenants',    color: '#1a2e25' },
-            { label: '🔧  Maintenance',screen: 'Maintenance',color: '#2a1f1f' },
-            { label: '🚗  Gate Access',screen: 'GateAccess', color: '#1f1f2a' },
+            { label: '🏢  Properties',    screen: 'Properties',     color: '#1e2a45' },
+            { label: '👥  Tenants',       screen: 'Tenants',        color: '#1a2e25' },
+            { label: '🔧  Maintenance',   screen: 'Maintenance',    color: '#2a1f1f' },
+            { label: '🚗  Gate Access',   screen: 'GateAccess',     color: '#1f1f2a' },
+            { label: '📋  Leases',        screen: 'Leases',         color: '#1e2130' },
+            { label: '📢  Broadcast',     screen: 'Broadcast',      color: '#1f1a2a' },
+            { label: '📊  Reports',       screen: 'Reports',        color: '#1a2a20' },
+            { label: '🔔  Notifications', screen: 'Notifications',  color: '#2a1f1a' },
           ].map(({ label, screen, color }) => (
             <TouchableOpacity
               key={screen}

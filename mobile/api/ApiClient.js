@@ -31,11 +31,12 @@ class ApiClient {
     return res.json();
   }
 
-  get(url)         { return this.request('GET',    url); }
-  post(url, data)  { return this.request('POST',   url, data); }
-  put(url, data)   { return this.request('PUT',    url, data); }
-  patch(url, data) { return this.request('PATCH',  url, data); }
-  del(url)         { return this.request('DELETE', url); }
+  get(url)          { return this.request('GET',    url); }
+  post(url, data)   { return this.request('POST',   url, data); }
+  put(url, data)    { return this.request('PUT',    url, data); }
+  patch(url, data)  { return this.request('PATCH',  url, data); }
+  del(url)          { return this.request('DELETE', url); }
+  delete(url)       { return this.request('DELETE', url); }  // alias
 
   // Multipart upload (for maintenance photos)
   async upload(endpoint, formData) {

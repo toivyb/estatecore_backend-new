@@ -157,6 +157,42 @@ def _register_blueprints(app):
     except Exception as e:
         app.logger.warning(f"Audit module not loaded: {e}")
 
+    # ── NEW FEATURES ─────────────────────────────────────────────────────────
+
+    # Notifications + Bulk Messaging
+    from notifications_routes import notif_bp
+    app.register_blueprint(notif_bp)
+
+    # Tenant Self-Service Portal
+    from tenant_portal_routes import portal_bp
+    app.register_blueprint(portal_bp)
+
+    # Lease Management
+    from lease_routes import lease_bp
+    app.register_blueprint(lease_bp)
+
+    # Financial Reports (CSV / PDF)
+    from reports_routes import reports_bp
+    app.register_blueprint(reports_bp)
+
+    # Schedule late-fee engine daily at 1am
+    try:
+        from apscheduler.schedulers.background import BackgroundScheduler
+        from late_fees import apply_late_fees
+        scheduler = BackgroundScheduler()
+        scheduler.add_job(
+            func=lambda: apply_late_fees(app),
+            trigger="cron",
+            hour=1, minute=0,
+            id="late_fees_daily",
+            replace_existing=True,
+        )
+        if not scheduler.running:
+            scheduler.start()
+        app.logger.info("Late-fee scheduler started ✅")
+    except Exception as e:
+        app.logger.warning(f"Late-fee scheduler not started: {e}")
+
     # AI scheduler
     if os.environ.get("FLASK_ENV") != "development":
         try:
