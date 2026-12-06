@@ -1,3 +1,4 @@
-from flask_sqlalchemy import SQLAlchemy
+"""Backwards-compatibility shim. Import db from extensions.py instead."""
+from .extensions import db
 
-db = SQLAlchemy()
+__all__ = ["db"]

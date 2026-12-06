@@ -1,0 +1,84 @@
+// mobile/api/services.js
+// All three services wired to your actual backend endpoints
+
+import { apiClient } from './ApiClient';
+import { authService, BASE_URL, PROJECT_ID } from './AuthService';
+
+// ══════════════════════════════════════════════
+// ACCESS / GATE SERVICE
+// ══════════════════════════════════════════════
+export const accessService = {
+  // GET /access-logs — recent 20 entries
+  getLogs: () => apiClient.get('/access-logs'),
+
+  // POST /access/check — { plate } → { access, reason? }
+  checkPlate: (plate) => apiClient.post('/access/check', { plate }),
+
+  // POST /relay/unlock — manual gate trigger
+  unlock: () => apiClient.post('/relay/unlock', {}),
+
+  // POST /access-logs/simulate — for testing
+  simulate: (data) => apiClient.post('/access-logs/simulate', data),
+};
+
+// ══════════════════════════════════════════════
+// PROPERTY SERVICE
+// ══════════════════════════════════════════════
+export const propertyService = {
+  getAll: (filters = {}) => {
+    const q = new URLSearchParams(filters).toString();
+    return apiClient.get(`/properties${q ? '?' + q : ''}`);
+  },
+  getById:      (id)       => apiClient.get(`/properties/${id}`),
+  update:       (id, data) => apiClient.put(`/properties/${id}`, data),
+  getFinancials:(id, from, to) => {
+    const q = new URLSearchParams({ from, to }).toString();
+    return apiClient.get(`/properties/${id}/financials?${q}`);
+  },
+  getUnits:     (id) => apiClient.get(`/properties/${id}/units`),
+};
+
+// ══════════════════════════════════════════════
+// TENANT SERVICE
+// ══════════════════════════════════════════════
+export const tenantService = {
+  getAll: (filters = {}) => {
+    const q = new URLSearchParams(filters).toString();
+    return apiClient.get(`/tenants${q ? '?' + q : ''}`);
+  },
+  getById:       (id)       => apiClient.get(`/tenants/${id}`),
+  create:        (data)     => apiClient.post('/tenants', data),
+  update:        (id, data) => apiClient.put(`/tenants/${id}`, data),
+  getPayments:   (id)       => apiClient.get(`/tenants/${id}/payments`),
+  recordPayment: (id, data) => apiClient.post(`/tenants/${id}/payments`, data),
+};
+
+// ══════════════════════════════════════════════
+// MAINTENANCE SERVICE
+// ══════════════════════════════════════════════
+export const maintenanceService = {
+  getAll: (filters = {}) => {
+    const q = new URLSearchParams(filters).toString();
+    return apiClient.get(`/maintenance-requests${q ? '?' + q : ''}`);
+  },
+  getById:      (id)             => apiClient.get(`/maintenance-requests/${id}`),
+  create:       (data)           => apiClient.post('/maintenance-requests', data),
+  update:       (id, data)       => apiClient.put(`/maintenance-requests/${id}`, data),
+  updateStatus: (id, status, notes = '') =>
+    apiClient.patch(`/maintenance-requests/${id}/status`, { status, notes }),
+
+  // Photo upload — multipart/form-data
+  uploadPhoto: async (id, photoUri) => {
+    const form = new FormData();
+    form.append('photo', { uri: photoUri, type: 'image/jpeg', name: 'photo.jpg' });
+    return apiClient.upload(`/maintenance-requests/${id}/photos`, form);
+  },
+};
+
+// ══════════════════════════════════════════════
+// DASHBOARD / METRICS
+// ══════════════════════════════════════════════
+export const dashboardService = {
+  getMetrics: () => apiClient.get('/dashboard/metrics'),
+  getSummary: () => apiClient.get('/dashboard/summary'),
+};

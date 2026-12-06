@@ -1,12 +1,14 @@
+"""Main API blueprint for gate access and related routes."""
 from flask import Blueprint, request, jsonify
-from .extensions import db
-from estatecore_backend.models import User, RentRecord, AccessLog
-from flask_jwt_extended import create_access_token, jwt_required, get_jwt_identity
+from extensions import db
+from models import User, RentRecord, AccessLog
+from flask_jwt_extended import jwt_required, get_jwt_identity
 from datetime import datetime
 
 api_bp = Blueprint("api", __name__)
 
-# ---- Access Check ----
+
+# ---- Access Check (no auth required — called by gate hardware) ----
 @api_bp.route("/access/check", methods=["POST"])
 def access_check():
     data = request.get_json() or {}
@@ -34,17 +36,13 @@ def access_check():
         log = AccessLog(time=timestamp, user=user.name, door="GATE", status="granted")
         db.session.add(log)
         db.session.commit()
-
-        # 🔁 Optional relay trigger
-        # import requests
-        # requests.post("http://your-relay-device/unlock")
-
         return jsonify({"access": "granted", "user_id": user.id})
     else:
         log = AccessLog(time=timestamp, user=user.name, door="GATE", status="denied - unpaid rent")
         db.session.add(log)
         db.session.commit()
         return jsonify({"access": "denied", "reason": "Unpaid rent"})
+
 
 # ---- Simulate Access Log ----
 @api_bp.route("/access-logs/simulate", methods=["POST"])
@@ -55,55 +53,47 @@ def simulate_log():
         time=data.get("time", datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")),
         user=data.get("user", "SimUser"),
         door=data.get("door", "SimDoor"),
-        status=data.get("status", "SimStatus")
+        status=data.get("status", "SimStatus"),
     )
     db.session.add(log)
     db.session.commit()
     return jsonify({"msg": "Log simulated"})
 
+
 # ---- View Access Logs ----
 @api_bp.route("/access-logs", methods=["GET"])
 @jwt_required()
 def access_logs():
-    logs = AccessLog.query.order_by(AccessLog.id.desc()).limit(20).all()
+    logs = AccessLog.query.order_by(AccessLog.id.desc()).limit(50).all()
     return jsonify([{
+        "id": l.id,
         "time": l.time,
         "user": l.user,
         "door": l.door,
-        "status": l.status
+        "status": l.status,
     } for l in logs])
+
+
+# ---- Manual Relay Unlock ----
 @api_bp.route("/relay/unlock", methods=["POST"])
 @jwt_required()
 def manual_unlock():
-    # Stubbed logic - replace with real relay call
+    # Replace with real relay/HTTP call when hardware is connected
     print("Manual unlock triggered.")
     return jsonify({"msg": "Relay unlock triggered"}), 200
 
-@api_bp.route("/login", methods=["POST"])
-def login():
-    data = request.get_json()
-    email = data.get("email")
-    password = data.get("password")
 
-    user = User.query.filter_by(email=email).first()
-
-    if not user or not user.check_password(password):
-        return jsonify({"msg": "Invalid credentials"}), 401
-
-    access_token = create_access_token(identity=str(user.id))
-    return jsonify(access_token=access_token)
-
+# ---- Current User (alias to /auth/me for backward compat) ----
 @api_bp.route("/me", methods=["GET"])
 @jwt_required()
 def me():
     user_id = get_jwt_identity()
-    user = User.query.get(user_id)
+    user = User.query.get(int(user_id))
     if not user:
         return jsonify({"msg": "User not found"}), 404
-
     return jsonify({
         "id": user.id,
         "name": user.name,
         "email": user.email,
-        "role": user.role
+        "role": user.role,
     })
