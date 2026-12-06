@@ -57,6 +57,8 @@ def health():
 
 @app.route("/api/lpr_events", methods=["GET"])
 def get_lpr_events():
+    if not _check_lpr_key():
+        return jsonify({"error": "Unauthorized — missing or invalid X-LPR-Key header"}), 401
     limit = min(int(request.args.get("limit", 200)), 1000)
     events = LPREvent.query.order_by(LPREvent.timestamp.desc()).limit(limit).all()
     return jsonify([{
@@ -72,6 +74,8 @@ def get_lpr_events():
 
 @app.route("/api/lpr_events/csv", methods=["GET"])
 def export_lpr_events_csv():
+    if not _check_lpr_key():
+        return jsonify({"error": "Unauthorized — missing or invalid X-LPR-Key header"}), 401
     events = LPREvent.query.order_by(LPREvent.timestamp.desc()).limit(1000).all()
     si = StringIO()
     writer = csv.writer(si)

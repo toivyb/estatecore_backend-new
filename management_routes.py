@@ -13,7 +13,10 @@ Queries are automatically scoped to the caller's org_id (super_admin sees all).
 """
 from datetime import datetime
 
-from flask import Blueprint, request, jsonify, abort
+import os
+import uuid as _uuid
+
+from flask import Blueprint, request, jsonify, abort, current_app
 from flask_jwt_extended import jwt_required
 
 from extensions import db
@@ -752,3 +755,66 @@ def confirm_payment(pid):
     db.session.commit()
 
     return jsonify({"msg": f"Payment {action}ed", "payment_id": pid, "status": pay.status})
+
+
+# ---------------------------------------------------------------------------
+# Maintenance photo upload
+# ---------------------------------------------------------------------------
+
+_ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic"}
+
+
+@mgmt_bp.route("/maintenance/<int:rid>/photos", methods=["POST"])
+@jwt_required()
+@admin_required
+def upload_maintenance_photo(rid):
+    """
+    POST /maintenance/<id>/photos
+    Multipart upload: field name 'photo'.
+    Returns { "photo_url": "<url>" } and updates MaintenanceRequest.photo_url.
+
+    Storage: saves to UPLOAD_FOLDER (env var, default ./uploads/maintenance).
+    For cloud deployments set UPLOAD_FOLDER to a mounted volume path, or swap
+    this handler to upload directly to S3/GCS and return a signed URL.
+    """
+    req = MaintenanceRequest.query.get_or_404(rid)
+
+    # Org scope via property
+    user = get_current_user()
+    if user.role != "super_admin" and user.org_id:
+        from models import Property as _Prop
+        prop = _Prop.query.filter_by(id=req.property_id, org_id=user.org_id).first()
+        if not prop:
+            abort(404)
+
+    if "photo" not in request.files:
+        return jsonify({"error": "No 'photo' file in request"}), 400
+
+    file = request.files["photo"]
+    if not file.filename:
+        return jsonify({"error": "Empty filename"}), 400
+
+    ext = os.path.splitext(file.filename)[1].lower()
+    if ext not in _ALLOWED_IMAGE_EXTS:
+        return jsonify({"error": f"File type '{ext}' not allowed"}), 400
+
+    upload_dir = os.environ.get(
+        "UPLOAD_FOLDER",
+        os.path.join(os.path.dirname(__file__), "uploads", "maintenance"),
+    )
+    os.makedirs(upload_dir, exist_ok=True)
+
+    filename = f"{rid}_{_uuid.uuid4().hex}{ext}"
+    save_path = os.path.join(upload_dir, filename)
+    file.save(save_path)
+
+    # Build a URL the mobile app can reach.  If UPLOAD_BASE_URL is set
+    # (e.g. "https://api.estatecore.com") that's used; otherwise fall back
+    # to a relative path (useful behind a reverse proxy serving /uploads/).
+    base = os.environ.get("UPLOAD_BASE_URL", "").rstrip("/")
+    photo_url = f"{base}/uploads/maintenance/{filename}" if base else f"/uploads/maintenance/{filename}"
+
+    req.photo_url = photo_url
+    db.session.commit()
+
+    return jsonify({"photo_url": photo_url, "maintenance_id": rid}), 201

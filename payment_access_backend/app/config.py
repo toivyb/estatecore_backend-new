@@ -10,10 +10,18 @@ import os
 
 
 class Config:
-    # Use an environment variable if set, otherwise default to a local SQLite DB.
-    SQLALCHEMY_DATABASE_URI = os.environ.get(
-        "SQLALCHEMY_DATABASE_URI", "postgresql://postgres:password@127.0.0.1:5432/estatecore_devpayment_access.db"
-    )
+    # Database URI — must be set via environment variable.
+    # NO hardcoded credentials. Set SQLALCHEMY_DATABASE_URI (or DATABASE_URL) in .env.
+    # Example: postgresql://payment_user:strongpass@localhost:5432/estatecore_payment
+    _db_url = os.environ.get("PAYMENT_DATABASE_URL") or os.environ.get("SQLALCHEMY_DATABASE_URI")
+    if not _db_url:
+        raise RuntimeError(
+            "PAYMENT_DATABASE_URL (or SQLALCHEMY_DATABASE_URI) environment variable must be set. "
+            "Example: postgresql://user:pass@localhost:5432/estatecore_payment"
+        )
+    if _db_url.startswith("postgres://"):
+        _db_url = _db_url.replace("postgres://", "postgresql://", 1)
+    SQLALCHEMY_DATABASE_URI = _db_url
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
     # Email settings for sending invitation links.  These values should be
