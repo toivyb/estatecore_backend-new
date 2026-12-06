@@ -1,29 +1,22 @@
 """
-Utility functions and decorators for the payment‑based access control backend.
+Auth utilities for the payment-access sub-app.
+SECURITY FIX: Removed X-User-Email header trust.
+All auth now goes through JWT (flask_jwt_extended), same as the main app.
 """
-
 from functools import wraps
-from flask import request, jsonify
+from flask import jsonify
+from flask_jwt_extended import verify_jwt_in_request, get_jwt
 
-from .models import User
 
-
-def require_role(role_name: str):
-    """A decorator to restrict access to endpoints based on the user's role.
-
-    The user's email is expected to be provided in the `X-User-Email` request
-    header.  If the user is not found or does not match the required role,
-    a 403 response is returned.
-    """
-    def decorator(fn):
+def require_roles(*roles):
+    """Decorator: JWT must be valid AND the role claim must be in `roles`."""
+    def wrapper(fn):
         @wraps(fn)
-        def wrapper(*args, **kwargs):
-            email = request.headers.get("X-User-Email")
-            if not email:
-                return jsonify(error="X-User-Email header missing"), 401
-            user = User.query.filter_by(email=email).first()
-            if not user or user.role != role_name:
-                return jsonify(error="unauthorised"), 403
+        def decorated(*args, **kwargs):
+            verify_jwt_in_request()
+            claims = get_jwt()
+            if claims.get("role") not in roles:
+                return jsonify({"error": "Forbidden"}), 403
             return fn(*args, **kwargs)
-        return wrapper
-    return decorator
+        return decorated
+    return wrapper

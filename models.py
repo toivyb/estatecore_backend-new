@@ -12,6 +12,9 @@ class User(db.Model):
     role = db.Column(db.String(50), nullable=False, default="tenant")
     # roles: super_admin, property_manager, property_admin, tenant
     plate = db.Column(db.String(32), nullable=True)  # vehicle plate for gate access
+    # Multi-tenancy: which organisation this user belongs to.
+    # super_admin may have org_id=None (platform-level access).
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     def set_password(self, password: str) -> None:
@@ -32,6 +35,8 @@ class Property(db.Model):
     name = db.Column(db.String(120), nullable=False)
     address = db.Column(db.String(255))
     units = db.Column(db.Integer, default=1)
+    # Multi-tenancy: which organisation owns this property.
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     rent_invoices = db.relationship("RentInvoice", backref="property", lazy=True)
@@ -70,6 +75,8 @@ class RentInvoice(db.Model):
     amount_due = db.Column(db.Float, nullable=False)
     due_date = db.Column(db.Date, nullable=False)
     is_paid = db.Column(db.Boolean, default=False)
+    # Multi-tenancy: denormalised from property for fast scoped queries
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     tenant = db.relationship("User", backref="rent_invoices")
@@ -218,6 +225,8 @@ class Lease(db.Model):
     end_date        = db.Column(db.Date,    nullable=True)   # None = month-to-month
     is_active       = db.Column(db.Boolean, default=True)
     notes           = db.Column(db.Text,    nullable=True)
+    # Multi-tenancy: denormalised from property for fast scoped queries
+    org_id          = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at      = db.Column(db.DateTime, default=datetime.utcnow)
 
     tenant   = db.relationship("User",     backref="leases")
