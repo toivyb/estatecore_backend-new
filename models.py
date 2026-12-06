@@ -90,7 +90,11 @@ class PaymentRecord(db.Model):
     invoice_id = db.Column(db.Integer, db.ForeignKey("rent_invoice.id"), nullable=True)
     amount_paid = db.Column(db.Float, nullable=False)
     payment_date = db.Column(db.DateTime, default=datetime.utcnow)
-    method = db.Column(db.String(50))  # 'card', 'cash', etc.
+    method = db.Column(db.String(50))  # 'card', 'cash', 'bank_transfer', etc.
+    # 'pending'  — cash/bank claimed by tenant, awaiting admin confirmation
+    # 'confirmed'— admin verified or Stripe webhook confirmed
+    # 'rejected' — admin rejected (wrong amount, bounce, etc.)
+    status = db.Column(db.String(20), default="confirmed")
 
     tenant = db.relationship("User", backref="payment_records")
     invoice = db.relationship("RentInvoice", backref="payment_records")
