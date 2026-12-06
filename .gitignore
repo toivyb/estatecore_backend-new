@@ -77,7 +77,8 @@ Thumbs.db
 *.sqlite
 *.sqlite3
 instance/
-migrations/versions/*.py
+# DO NOT ignore migrations/versions — Render needs them to run db upgrade
+# migrations/versions/*.py
 
 # Logs
 *.log

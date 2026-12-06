@@ -122,6 +122,22 @@ class InviteToken(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class LPREvent(db.Model):
+    """License plate recognition events from gate cameras."""
+    __tablename__ = "lpr_event"
+    id = db.Column(db.Integer, primary_key=True)
+    plate = db.Column(db.String(32), nullable=False, index=True)
+    confidence = db.Column(db.Float, nullable=True)
+    timestamp = db.Column(db.DateTime, nullable=True, index=True)
+    camera = db.Column(db.String(64), nullable=True)
+    image_url = db.Column(db.String(512), nullable=True)
+    notes = db.Column(db.String(256), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<LPREvent plate={self.plate} ts={self.timestamp}>"
+
+
 class TrainingLog(db.Model):
     """Tracks AI model training runs for the scheduler."""
     __tablename__ = "training_log"
