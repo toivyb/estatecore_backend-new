@@ -175,6 +175,10 @@ def _register_blueprints(app):
     from reports_routes import reports_bp
     app.register_blueprint(reports_bp)
 
+    # AI Insights (lease score, delay risk, health, maintenance, utility, leakage, renewal)
+    from ai_routes import ai_bp as ai_insights_bp
+    app.register_blueprint(ai_insights_bp)
+
     # Schedule late-fee engine daily at 1am
     try:
         from apscheduler.schedulers.background import BackgroundScheduler
