@@ -3,7 +3,7 @@
 Single login endpoint using flask_jwt_extended (consistent with routes.py and decorators.py).
 Returns { "access_token": "..." } on success.
 """
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, current_app
 from flask_jwt_extended import create_access_token, jwt_required, get_jwt_identity
 from extensions import db
 from models import User
@@ -13,6 +13,10 @@ auth_bp = Blueprint("auth", __name__)
 
 @auth_bp.route("/auth/login", methods=["POST"])
 def login():
+    # Rate limit: 10 login attempts per minute per IP
+    limiter = current_app.extensions.get("limiter")
+    if limiter:
+        limiter.limit("10 per minute")(lambda: None)()
     data = request.get_json() or {}
     email = data.get("email", "").strip()
     password = data.get("password", "")

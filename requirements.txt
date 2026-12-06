@@ -1,8 +1,48 @@
-Flask==2.3.3
+# ── Core Framework ────────────────────────────────────────────────────────────
+Flask==3.0.3
+Werkzeug==3.0.3
+
+# ── Database ──────────────────────────────────────────────────────────────────
 Flask-SQLAlchemy==3.1.1
-Flask-CORS==4.0.0
-python-dotenv==1.0.0
-stripe==7.8.0
+Flask-Migrate==4.0.7
 psycopg2-binary==2.9.9
-gunicorn==21.2.0
-Werkzeug==2.3.7
+SQLAlchemy==2.0.36
+
+# ── Authentication ────────────────────────────────────────────────────────────
+Flask-JWT-Extended==4.6.0
+PyJWT==2.8.0
+
+# ── Security / Middleware ─────────────────────────────────────────────────────
+Flask-CORS==4.0.0
+Flask-Limiter==3.8.0
+redis==5.1.1              # Flask-Limiter backend (falls back to memory if unavailable)
+
+# ── Production Server ─────────────────────────────────────────────────────────
+gunicorn==23.0.0
+
+# ── Background Jobs ───────────────────────────────────────────────────────────
+APScheduler==3.10.4
+
+# ── Payments ─────────────────────────────────────────────────────────────────
+stripe==11.2.0
+
+# ── PDFs ─────────────────────────────────────────────────────────────────────
+reportlab==4.2.5
+fpdf2==2.8.1
+
+# ── AI / ML ───────────────────────────────────────────────────────────────────
+scikit-learn==1.5.2
+numpy==2.0.2
+pandas==2.2.3
+joblib==1.4.2
+
+# ── Error Monitoring ─────────────────────────────────────────────────────────
+sentry-sdk[flask]==2.18.0
+
+# ── Email ─────────────────────────────────────────────────────────────────────
+Flask-Mail==0.10.0
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+python-dotenv==1.0.1
+requests==2.32.3
+Pillow==11.0.0            # image handling for LPR uploads

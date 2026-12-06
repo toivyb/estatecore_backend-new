@@ -1,31 +1,136 @@
 """
-EstateCore Backend package.
+EstateCore Backend — Application Factory
 
-Provides create_app() used by run.py and wsgi.py.
-All models and extensions live at the project root; this package
-wires them together into a configured Flask application.
+Wires together all extensions, blueprints, middleware, and monitoring.
 """
-from flask import Flask
+import os
+import logging
+
+from flask import Flask, jsonify
 from flask_jwt_extended import JWTManager
+from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 from extensions import db, migrate
 from config import Config
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(config_class=Config):
     app = Flask(__name__, instance_relative_config=False)
     app.config.from_object(config_class)
 
-    # Initialize extensions
+    # ── Error Monitoring (Sentry) ──────────────────────────────────────────────
+    _init_sentry(app)
+
+    # ── Logging ───────────────────────────────────────────────────────────────
+    _configure_logging(app)
+
+    # ── Core Extensions ───────────────────────────────────────────────────────
     db.init_app(app)
     migrate.init_app(app, db)
     JWTManager(app)
 
-    # Import all models so SQLAlchemy knows about them
+    # ── CORS ──────────────────────────────────────────────────────────────────
+    CORS(
+        app,
+        origins=app.config.get("CORS_ORIGINS", ["*"]),
+        supports_credentials=True,
+        allow_headers=["Content-Type", "Authorization", "X-Project-ID", "X-User-Email"],
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    )
+
+    # ── Rate Limiting ─────────────────────────────────────────────────────────
+    redis_url = os.environ.get("REDIS_URL")
+    storage_uri = redis_url if redis_url else "memory://"
+    limiter = Limiter(
+        app=app,
+        key_func=get_remote_address,
+        default_limits=["200 per hour", "50 per minute"],
+        storage_uri=storage_uri,
+    )
+    app.extensions["limiter"] = limiter
+
+    # ── Import models so SQLAlchemy registers them ─────────────────────────────
     with app.app_context():
         import models  # noqa: F401
 
-    # Register blueprints
+    # ── Blueprints ────────────────────────────────────────────────────────────
+    _register_blueprints(app)
+
+    # ── Health check (no auth — used by Render + load balancers) ──────────────
+    @app.route("/health")
+    def health():
+        try:
+            db.session.execute(db.text("SELECT 1"))
+            db_ok = True
+        except Exception:
+            db_ok = False
+        status = 200 if db_ok else 503
+        return jsonify({"status": "ok" if db_ok else "degraded", "db": db_ok}), status
+
+    # ── Root info ─────────────────────────────────────────────────────────────
+    @app.route("/")
+    def root():
+        return jsonify({"service": "EstateCore API", "version": "1.0.0", "status": "running"})
+
+    # ── Global error handlers ─────────────────────────────────────────────────
+    @app.errorhandler(404)
+    def not_found(e):
+        return jsonify({"error": "Not found"}), 404
+
+    @app.errorhandler(405)
+    def method_not_allowed(e):
+        return jsonify({"error": "Method not allowed"}), 405
+
+    @app.errorhandler(429)
+    def rate_limited(e):
+        return jsonify({"error": "Too many requests — slow down and try again shortly"}), 429
+
+    @app.errorhandler(500)
+    def internal_error(e):
+        logger.exception("Unhandled 500 error")
+        return jsonify({"error": "Internal server error"}), 500
+
+    return app
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _init_sentry(app):
+    dsn = os.environ.get("SENTRY_DSN", "").strip()
+    if not dsn:
+        app.logger.info("Sentry DSN not set — error monitoring disabled")
+        return
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.flask import FlaskIntegration
+        from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
+        sentry_sdk.init(
+            dsn=dsn,
+            integrations=[FlaskIntegration(), SqlalchemyIntegration()],
+            traces_sample_rate=0.2,          # 20% of requests traced for performance
+            profiles_sample_rate=0.1,
+            environment=os.environ.get("FLASK_ENV", "production"),
+        )
+        app.logger.info("Sentry initialised ✅")
+    except Exception as e:
+        app.logger.warning(f"Sentry init failed: {e}")
+
+
+def _configure_logging(app):
+    level = getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+    )
+    app.logger.setLevel(level)
+
+
+def _register_blueprints(app):
     from auth import auth_bp
     app.register_blueprint(auth_bp)
 
@@ -35,9 +140,15 @@ def create_app(config_class=Config):
     from lease_renewal_route import ai_bp
     app.register_blueprint(ai_bp)
 
-    # Lease score route — now converted to a blueprint (see lease_score_route.py)
     from lease_score_route import lease_score_bp
     app.register_blueprint(lease_score_bp)
+
+    # Stripe webhook + payment routes
+    try:
+        from payments.stripe_routes import payments_bp
+        app.register_blueprint(payments_bp)
+    except Exception as e:
+        app.logger.warning(f"Stripe routes not loaded: {e}")
 
     # Audit module
     try:
@@ -46,11 +157,12 @@ def create_app(config_class=Config):
     except Exception as e:
         app.logger.warning(f"Audit module not loaded: {e}")
 
-    # Start AI scheduler
-    try:
-        from scheduler import schedule_jobs
-        schedule_jobs()
-    except Exception as e:
-        app.logger.warning(f"Scheduler not started: {e}")
+    # AI scheduler
+    if os.environ.get("FLASK_ENV") != "development":
+        try:
+            from scheduler import schedule_jobs
+            schedule_jobs()
+        except Exception as e:
+            app.logger.warning(f"Scheduler not started: {e}")
 
-    return app
+    app.logger.info("All blueprints registered ✅")
