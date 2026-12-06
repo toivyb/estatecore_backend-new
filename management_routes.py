@@ -264,8 +264,10 @@ def list_maintenance():
     user   = get_current_user()
     q      = MaintenanceRequest.query
 
-    # Scope to org via property
-    if user.role != "super_admin" and user.org_id:
+    # Scope to org via property.  Non-super-admin with no org_id sees nothing.
+    if user.role != "super_admin":
+        if not user.org_id:
+            return jsonify([])
         prop_ids = [
             p.id for p in Property.query.filter_by(org_id=user.org_id).all()
         ]
@@ -332,7 +334,9 @@ def _maint_scoped(rid):
     """Return MaintenanceRequest owned by caller's org, or 404."""
     user = get_current_user()
     req  = MaintenanceRequest.query.get_or_404(rid)
-    if user.role != "super_admin" and user.org_id:
+    if user.role != "super_admin":
+        if not user.org_id:
+            abort(404)  # unassigned admin cannot access any maintenance request
         prop = Property.query.get(req.property_id)
         if not prop or prop.org_id != user.org_id:
             abort(404)

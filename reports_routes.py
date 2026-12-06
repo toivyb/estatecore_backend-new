@@ -12,22 +12,21 @@ import io
 from datetime import datetime, date
 
 from flask import Blueprint, request, jsonify, Response, make_response
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import jwt_required
 
 from extensions import db
 from models import (
     User, RentInvoice, PaymentRecord, LateFeeCharge, Property
 )
-from decorators import admin_required   # noqa – we use the decorator directly below
+from decorators import get_current_user, org_scope
 
 reports_bp = Blueprint("reports", __name__)
 
-ADMIN_ROLES = {"super_admin", "property_manager", "property_admin"}
-
 
 def _check_admin():
-    uid = int(get_jwt_identity())
-    user = User.query.get_or_404(uid)
+    """Return current user; abort 403 if not an admin role."""
+    user = get_current_user()
+    from decorators import ADMIN_ROLES
     if user.role not in ADMIN_ROLES:
         from flask import abort
         abort(403)
@@ -39,23 +38,33 @@ def _check_admin():
 @reports_bp.route("/reports/summary", methods=["GET"])
 @jwt_required()
 def summary():
-    _check_admin()
-    total_invoices   = RentInvoice.query.count()
-    paid_invoices    = RentInvoice.query.filter_by(is_paid=True).count()
-    unpaid_invoices  = total_invoices - paid_invoices
-    total_collected  = db.session.query(
+    user = _check_admin()
+
+    inv_q  = org_scope(RentInvoice.query, RentInvoice, user)
+    ten_q  = org_scope(User.query.filter_by(role="tenant"), User, user)
+    prop_q = org_scope(Property.query, Property, user)
+
+    total_invoices    = inv_q.count()
+    paid_invoices     = inv_q.filter_by(is_paid=True).count()
+    unpaid_invoices   = total_invoices - paid_invoices
+
+    # Payment totals — scope by joining through tenant org
+    tenant_ids = [t.id for t in ten_q.all()]
+    pay_q = PaymentRecord.query.filter(PaymentRecord.tenant_id.in_(tenant_ids))
+    fee_q = LateFeeCharge.query.filter(LateFeeCharge.tenant_id.in_(tenant_ids))
+
+    total_collected   = db.session.query(
         db.func.coalesce(db.func.sum(PaymentRecord.amount_paid), 0)
-    ).scalar()
+    ).filter(PaymentRecord.tenant_id.in_(tenant_ids)).scalar()
     total_outstanding = db.session.query(
-        db.func.coalesce(
-            db.func.sum(RentInvoice.amount_due), 0
-        )
-    ).filter_by(is_paid=False).scalar()
-    total_late_fees  = db.session.query(
-        db.func.coalesce(db.func.sum(LateFeeCharge.amount), 0)
+        db.func.coalesce(db.func.sum(RentInvoice.amount_due), 0)
+    ).filter(
+        RentInvoice.tenant_id.in_(tenant_ids),
+        RentInvoice.is_paid == False,  # noqa: E712
     ).scalar()
-    total_tenants    = User.query.filter_by(role="tenant").count()
-    total_properties = Property.query.count()
+    total_late_fees   = db.session.query(
+        db.func.coalesce(db.func.sum(LateFeeCharge.amount), 0)
+    ).filter(LateFeeCharge.tenant_id.in_(tenant_ids)).scalar()
 
     return jsonify({
         "total_invoices":    total_invoices,
@@ -64,8 +73,8 @@ def summary():
         "total_collected":   float(total_collected),
         "total_outstanding": float(total_outstanding),
         "total_late_fees":   float(total_late_fees),
-        "total_tenants":     total_tenants,
-        "total_properties":  total_properties,
+        "total_tenants":     ten_q.count(),
+        "total_properties":  prop_q.count(),
         "generated_at":      datetime.utcnow().isoformat(),
     })
 
@@ -75,8 +84,10 @@ def summary():
 @reports_bp.route("/reports/rent-roll", methods=["GET"])
 @jwt_required()
 def rent_roll_csv():
-    _check_admin()
-    tenants = User.query.filter_by(role="tenant").order_by(User.name).all()
+    user    = _check_admin()
+    tenants = org_scope(
+        User.query.filter_by(role="tenant"), User, user
+    ).order_by(User.name).all()
 
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -117,10 +128,16 @@ def rent_roll_csv():
 @reports_bp.route("/reports/income", methods=["GET"])
 @jwt_required()
 def income_csv():
-    _check_admin()
+    user      = _check_admin()
     month_str = request.args.get("month")  # YYYY-MM
 
-    q = PaymentRecord.query
+    tenant_ids = [
+        t.id for t in org_scope(
+            User.query.filter_by(role="tenant"), User, user
+        ).all()
+    ]
+    q = PaymentRecord.query.filter(PaymentRecord.tenant_id.in_(tenant_ids))
+
     if month_str:
         try:
             y, m = map(int, month_str.split("-"))
@@ -163,8 +180,15 @@ def income_csv():
 @reports_bp.route("/reports/late-fees", methods=["GET"])
 @jwt_required()
 def late_fees_csv():
-    _check_admin()
-    charges = LateFeeCharge.query.order_by(LateFeeCharge.applied_at.desc()).all()
+    user = _check_admin()
+    tenant_ids = [
+        t.id for t in org_scope(
+            User.query.filter_by(role="tenant"), User, user
+        ).all()
+    ]
+    charges = LateFeeCharge.query.filter(
+        LateFeeCharge.tenant_id.in_(tenant_ids)
+    ).order_by(LateFeeCharge.applied_at.desc()).all()
 
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -194,7 +218,7 @@ def late_fees_csv():
 @jwt_required()
 def rent_roll_pdf():
     """Generate a PDF rent roll. Requires reportlab."""
-    _check_admin()
+    user = _check_admin()
     try:
         from reportlab.lib.pagesizes import A4
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
@@ -203,7 +227,9 @@ def rent_roll_pdf():
     except ImportError:
         return jsonify({"error": "reportlab not installed — run: pip install reportlab"}), 503
 
-    tenants = User.query.filter_by(role="tenant").order_by(User.name).all()
+    tenants = org_scope(
+        User.query.filter_by(role="tenant"), User, user
+    ).order_by(User.name).all()
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=36, rightMargin=36,

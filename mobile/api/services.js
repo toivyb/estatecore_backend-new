@@ -59,19 +59,19 @@ export const tenantService = {
 export const maintenanceService = {
   getAll: (filters = {}) => {
     const q = new URLSearchParams(filters).toString();
-    return apiClient.get(`/maintenance-requests${q ? '?' + q : ''}`);
+    return apiClient.get(`/maintenance${q ? '?' + q : ''}`);
   },
-  getById:      (id)             => apiClient.get(`/maintenance-requests/${id}`),
-  create:       (data)           => apiClient.post('/maintenance-requests', data),
-  update:       (id, data)       => apiClient.put(`/maintenance-requests/${id}`, data),
+  getById:      (id)             => apiClient.get(`/maintenance/${id}`),
+  create:       (data)           => apiClient.post('/maintenance', data),
+  update:       (id, data)       => apiClient.put(`/maintenance/${id}`, data),
   updateStatus: (id, status, notes = '') =>
-    apiClient.patch(`/maintenance-requests/${id}/status`, { status, notes }),
+    apiClient.patch(`/maintenance/${id}/status`, { status, notes }),
 
   // Photo upload — multipart/form-data
   uploadPhoto: async (id, photoUri) => {
     const form = new FormData();
     form.append('photo', { uri: photoUri, type: 'image/jpeg', name: 'photo.jpg' });
-    return apiClient.upload(`/maintenance-requests/${id}/photos`, form);
+    return apiClient.upload(`/maintenance/${id}/photos`, form);
   },
 };
 

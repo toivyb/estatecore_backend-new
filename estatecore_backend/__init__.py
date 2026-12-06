@@ -183,6 +183,10 @@ def _register_blueprints(app):
     from management_routes import mgmt_bp
     app.register_blueprint(mgmt_bp)
 
+    # Dashboard metrics (mobile dashboard screen)
+    from dashboard_routes import dashboard_bp
+    app.register_blueprint(dashboard_bp)
+
     # Schedule late-fee engine daily at 1am
     try:
         from apscheduler.schedulers.background import BackgroundScheduler

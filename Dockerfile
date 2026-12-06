@@ -17,4 +17,4 @@ COPY . .
 EXPOSE 5000
 
 # Run Gunicorn server
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "estatecore_backend.wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--chdir", "/app", "wsgi:app"]
