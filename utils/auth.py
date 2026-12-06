@@ -1,21 +1,27 @@
-from flask import Blueprint, request, jsonify, current_app
-from estatecore_backend.models import User
-import jwt
-from datetime import datetime, timedelta
+"""
+Utility auth blueprint (optional secondary login helper).
 
-auth_bp = Blueprint('auth', __name__)
+NOTE: The primary login endpoint is in auth.py (auth_bp, POST /auth/login).
+This module is kept for reference but is NOT registered as a blueprint to
+avoid duplicate /auth/login conflicts. Import functions from here if needed.
+"""
+from flask import request, jsonify, current_app
+from flask_jwt_extended import create_access_token
+from models import User
 
-@auth_bp.route('/auth/login', methods=['POST'])
-def login():
-    data = request.json
-    email = data.get('email')
-    password = data.get('password')
 
+def build_auth_token_response(email: str, password: str):
+    """Shared login logic — returns a JSON response tuple."""
     user = User.query.filter_by(email=email).first()
     if user and user.check_password(password):
-        token = jwt.encode({
-            'user_id': user.id,
-            'exp': datetime.utcnow() + timedelta(hours=24)
-        }, current_app.config['SECRET_KEY'], algorithm='HS256')
-        return jsonify({'token': token})
-    return jsonify({'error': 'Invalid credentials'}), 401
+        additional_claims = {"role": user.role}
+        access_token = create_access_token(
+            identity=str(user.id),
+            additional_claims=additional_claims,
+        )
+        return jsonify({
+            "access_token": access_token,
+            "token": access_token,
+            "user": {"id": user.id, "name": user.name, "email": user.email, "role": user.role},
+        }), 200
+    return jsonify({"error": "Invalid credentials"}), 401

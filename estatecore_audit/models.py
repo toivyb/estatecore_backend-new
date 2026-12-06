@@ -1,6 +1,6 @@
 from datetime import datetime
 from sqlalchemy import Column, Integer, String, DateTime, JSON, Index
-from estatecore_backend import db
+from extensions import db
 
 class AuditEvent(db.Model):
     __tablename__ = "audit_events"

@@ -1,23 +1,50 @@
 import os
+import secrets
+
+
+def _require_env(key: str, fallback: str = None, warn: bool = False) -> str:
+    """Get an env var; raise in production if missing, warn in dev."""
+    value = os.environ.get(key, fallback)
+    if not value:
+        raise RuntimeError(f"Required environment variable {key!r} is not set.")
+    if warn and value == fallback and os.environ.get("FLASK_ENV") != "development":
+        import warnings
+        warnings.warn(f"{key} is using an insecure fallback value. Set it in production!", stacklevel=2)
+    return value
+
 
 class Config:
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev_secret_key_change_in_production")
+    # --- Security ---
+    # SECRET_KEY must be set in production. In development a random key is
+    # generated per-process (sessions won't survive restarts — that's intentional).
+    SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 
-    # Database URI from environment variable - handle Render's postgres:// URLs
-    database_url = os.environ.get("DATABASE_URL", "postgresql://estatecore_user:StrongPassword123@localhost:5432/estatecore_dev")
-    if database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql://", 1)
-    SQLALCHEMY_DATABASE_URI = database_url
+    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or SECRET_KEY
 
+    if os.environ.get("FLASK_ENV", "development") != "development":
+        if not os.environ.get("SECRET_KEY"):
+            raise RuntimeError(
+                "SECRET_KEY environment variable must be set in production. "
+                "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
+            )
+
+    # --- Database ---
+    _db_url = os.environ.get(
+        "DATABASE_URL",
+        "postgresql://estatecore_user:StrongPassword123@localhost:5432/estatecore_dev",
+    )
+    # Render provides postgres:// but SQLAlchemy requires postgresql://
+    if _db_url.startswith("postgres://"):
+        _db_url = _db_url.replace("postgres://", "postgresql://", 1)
+
+    SQLALCHEMY_DATABASE_URI = _db_url
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    
-    # JWT Configuration
-    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", SECRET_KEY)
-    
-    # CORS Configuration
-    CORS_ORIGINS = os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(",")
-    
-    # Production settings
+
+    # --- CORS ---
+    CORS_ORIGINS = os.environ.get(
+        "CORS_ORIGINS", "http://localhost:3000,http://localhost:5173"
+    ).split(",")
+
+    # --- Environment ---
     ENV = os.environ.get("FLASK_ENV", "development")
     DEBUG = ENV == "development"
-
