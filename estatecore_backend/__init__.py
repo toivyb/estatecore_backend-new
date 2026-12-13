@@ -250,6 +250,8 @@ def _register_blueprints(app):
     app.register_blueprint(clients_bp)
     from platform_routes import platform_bp
     app.register_blueprint(platform_bp)
+    from bills_routes import bills_bp
+    app.register_blueprint(bills_bp)
 
     # Server settings saved in the app (Stripe key, token lifetimes, Sentry) take effect without a restart.
     @app.before_request
@@ -311,6 +313,11 @@ def _register_blueprints(app):
                     db.session.rollback()
                     app.logger.exception("Autopay run failed")
         scheduler.add_job(func=_autopay_job, trigger="cron", hour=9, minute=0, id="autopay_daily", replace_existing=True)
+        import bills as _bills
+        scheduler.add_job(func=lambda: _bills.run_inbox_job(app), trigger="interval", minutes=5, id="bills_inbox",
+                          replace_existing=True, max_instances=1, coalesce=True)
+        scheduler.add_job(func=lambda: _bills.run_reminder_job(app), trigger="cron", hour=8, minute=10, id="bill_reminders",
+                          replace_existing=True)
         if not scheduler.running:
             scheduler.start()
         app.logger.info("Late-fee scheduler started ✅")

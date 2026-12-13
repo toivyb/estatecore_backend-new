@@ -24,6 +24,10 @@ export default function ServerSettingsScreen({ navigation }) {
   useEffect(() => { load(); }, [load]);
 
   const say = (t, m) => Alert.alert(t, m);
+  const testBills = async () => {
+    try { const r = await platformService.testBillsInbox(); say('Bills mailbox', r.message); }
+    catch (e) { say('Bills mailbox', e.message); }
+  };
   const testStripe = async () => {
     try { const r = await platformService.testStripe(); say('Stripe', r.message); }
     catch (e) { say('Stripe', e.message); }
@@ -70,6 +74,9 @@ export default function ServerSettingsScreen({ navigation }) {
                   </View>
                 </View>
               ))}
+              {sec.id === 'bills' ? (
+                <Text style={[s.hint, { marginTop: 10 }]}>Make a mailbox just for bills (e.g. bills@yourcompany.com). The server reads new e-mails every 5 minutes and files each bill under the building it was sent to. Every building's own address is on the Building bills screen → Bills addresses.</Text>
+              ) : null}
               {sec.id === 'payments' ? (
                 <View style={{ marginTop: 10 }}>
                   <Text style={s.fieldLabel}>Stripe webhooks: in Stripe → Developers → Webhooks, add these addresses</Text>
@@ -85,6 +92,9 @@ export default function ServerSettingsScreen({ navigation }) {
                 <TouchableOpacity style={s.btn} onPress={() => setEditing(sec)}><Text style={s.btnText}>Edit</Text></TouchableOpacity>
                 {sec.id === 'payments' ? (
                   <TouchableOpacity style={s.btn2} onPress={testStripe}><Text style={s.btn2Text}>Test Stripe key</Text></TouchableOpacity>
+                ) : null}
+                {sec.id === 'bills' ? (
+                  <TouchableOpacity style={s.btn2} onPress={testBills}><Text style={s.btn2Text}>Test mailbox</Text></TouchableOpacity>
                 ) : null}
               </View>
             </View>

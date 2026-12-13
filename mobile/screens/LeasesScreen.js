@@ -13,6 +13,7 @@ import FormModal from '../components/FormModal';
 import ChoiceModal from '../components/ChoiceModal';
 import { ListPicker } from '../components/Pickers';
 import { confirmAction } from '../utils/confirm';
+import { fileUrl } from '../utils/fileUrl';
 import { pickAndUploadLease } from '../utils/uploadLease';
 import { Linking } from 'react-native';
 
@@ -184,7 +185,7 @@ export default function LeasesScreen({ navigation }) {
           const l = sheet; setSheet(null);
           if (it.key === 'edit') setEdit(l);
           else if (it.key === 'sign') uploadFor(l);
-          else if (it.key === 'view') leaseService.documentUrl(l.id).then(d => Linking.openURL(d.url)).catch(e => Alert.alert('Could not open', e.message));
+          else if (it.key === 'view') leaseService.documentUrl(l.id).then(d => Linking.openURL(fileUrl(d.url))).catch(e => Alert.alert('Could not open', e.message));
           else confirmAction('End lease', `End ${l.tenant_name}'s lease? The unit becomes vacant.`, async () => {
             try { await leaseService.deactivate(l.id); load(); } catch (e) { Alert.alert('Could not end lease', e.message); }
           }, 'End lease');

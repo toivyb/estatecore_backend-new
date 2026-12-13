@@ -133,7 +133,7 @@ def delete_property(pid):
     user = get_current_user()
     prop = org_scope(Property.query, Property, user).filter_by(id=pid).first_or_404()
     if _has_history(Property, prop.id):
-        return jsonify({"error": "This property has leases, invoices or requests on record, so it can't be deleted. End its leases instead.",
+        return jsonify({"error": "This property has leases, invoices, requests or building bills on record, so it can't be deleted. End its leases instead.",
                         "code": "HAS_HISTORY"}), 409
     try:
         Unit.query.filter_by(property_id=prop.id).delete()      # its (vacant, history-free) units go with it
@@ -147,10 +147,10 @@ def delete_property(pid):
 
 def _has_history(model, obj_id):
     """True if leases/invoices/maintenance reference this property or tenant (financial records are never cascaded away)."""
-    from models import Lease, RentInvoice, MaintenanceRequest
+    from models import Lease, RentInvoice, MaintenanceRequest, BuildingBill
     col = "property_id" if model is Property else "tenant_id"
-    return any(db.session.query(m.id).filter(getattr(m, col) == obj_id).first() is not None
-               for m in (Lease, RentInvoice, MaintenanceRequest))
+    models = (Lease, RentInvoice, MaintenanceRequest) + ((BuildingBill,) if model is Property else ())
+    return any(db.session.query(m.id).filter(getattr(m, col) == obj_id).first() is not None for m in models)
 
 
 def _property_dict(p):

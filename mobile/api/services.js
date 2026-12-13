@@ -273,6 +273,25 @@ export const platformService = {
   get:        ()  => apiClient.get('/platform/settings'),
   save:       (d) => apiClient.put('/platform/settings', d),     // { values: {KEY: value}, clear: [KEY], password }
   testStripe: ()  => apiClient.post('/platform/settings/test-stripe', {}),
+  testBillsInbox: () => apiClient.post('/platform/settings/test-bills-inbox', {}),
+};
+
+// ══════════════════════════════════════════════
+// BUILDING BILLS (electric, gas, water... the building owes)
+// ══════════════════════════════════════════════
+export const billService = {
+  list:       (params = {}) => { const q = new URLSearchParams(params).toString(); return apiClient.get(`/bills${q ? '?' + q : ''}`); },
+  get:        (id)          => apiClient.get(`/bills/${id}`),
+  upload:     (form)        => apiClient.upload('/bills/upload', form),
+  update:     (id, data)    => apiClient.patch(`/bills/${id}`, data),           // { ...fields, confirm: true }
+  paid:       (id, data)    => apiClient.post(`/bills/${id}/paid`, data),       // { paid_on, method, note }
+  unpaid:     (id)          => apiClient.post(`/bills/${id}/unpaid`, {}),
+  remove:     (id)          => apiClient.delete(`/bills/${id}`),
+  addresses:  ()            => apiClient.get('/bills/addresses'),
+  newAddress: (kind, id)    => apiClient.post(`/bills/addresses/${kind}/${id}/new`, {}),
+  checkInbox: ()            => apiClient.post('/bills/check-inbox', {}),
+  // a 2-minute download link (a browser tab can't send our login header)
+  exportLink: (params = {}) => apiClient.post('/reports/link', { type: 'bills', ...params }),
 };
 
 export const clientService = {

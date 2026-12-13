@@ -43,7 +43,7 @@ def report_link():
     user = _check_admin()
     data = request.get_json(silent=True) or {}
     kinds = {"rentRoll": "/reports/rent-roll", "income": "/reports/income",
-             "lateFees": "/reports/late-fees", "pdf": "/reports/export/pdf"}
+             "lateFees": "/reports/late-fees", "pdf": "/reports/export/pdf", "bills": "/bills/export.csv"}
     kind = data.get("type")
     if kind not in kinds:
         return jsonify({"error": f"type must be one of {sorted(kinds)}"}), 400
@@ -53,6 +53,11 @@ def report_link():
     qs = f"dl={token}"
     if kind == "income" and data.get("month"):
         qs += f"&month={data['month']}"
+    if kind == "bills":
+        from urllib.parse import urlencode
+        extra = {k: str(data[k]) for k in ("from", "to", "property_id") if data.get(k)}
+        if extra:
+            qs += "&" + urlencode(extra)
     return jsonify({"url": f"{path}?{qs}", "expires_in": 120})
 
 

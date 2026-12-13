@@ -126,6 +126,7 @@ export default function DashboardScreen({ navigation }) {
             { label: '🚗  Gate Access',   screen: 'GateAccess',     color: '#1f1f2a' },
             { label: '📋  Leases',        screen: 'Leases',         color: '#1e2130' },
             { label: '📢  Broadcast',     screen: 'Broadcast',      color: '#1f1a2a' },
+            { label: '💡  Building bills', screen: 'Bills',         color: '#2a2a1a' },
             { label: '📊  Reports',       screen: 'Reports',        color: '#1a2a20' },
             { label: '🔔  Notifications', screen: 'Notifications',  color: '#2a1f1a' },
             { label: '🏘️  HOA',            screen: 'HOA',            color: '#1f2a2a' },

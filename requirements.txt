@@ -29,6 +29,7 @@ stripe==11.2.0
 # ── PDFs ─────────────────────────────────────────────────────────────────────
 reportlab==4.2.5
 fpdf2==2.8.8
+pypdfium2==4.30.0         # reads building bills (text in PDFs, and page images for text recognition)
 
 # ── AI / ML ───────────────────────────────────────────────────────────────────
 scikit-learn>=1.7.2,<2

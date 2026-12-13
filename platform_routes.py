@@ -56,3 +56,12 @@ def test_stripe():
         return jsonify({"ok": False, "message": f"Stripe answered: {type(e).__name__}"}), 502
     except Exception as e:
         return jsonify({"ok": False, "message": f"Couldn't reach Stripe ({type(e).__name__})"}), 502
+
+
+@platform_bp.route("/platform/settings/test-bills-inbox", methods=["POST"])
+@jwt_required()
+@require_roles("platform_admin")
+def test_bills_inbox():
+    import bills
+    ok, message = bills.test_inbox()
+    return jsonify({"ok": ok, "message": message}), (200 if ok else 422)

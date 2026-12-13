@@ -51,12 +51,30 @@ FIELDS = {
     "ACCESS_TOKEN_MINUTES": ("logins", "Minutes before the app re-checks a login", "int", {"min": 5, "max": 240, "default": 30}),
     "REFRESH_TOKEN_DAYS": ("logins", "Days a login stays signed in", "int", {"min": 1, "max": 90, "default": 30}),
     "MAX_UPLOAD_MB": ("logins", "Largest upload allowed (MB)", "int", {"min": 1, "max": 50, "default": 10}),
+    # Building bills inbox
+    "BILLS_IMAP_HOST": ("bills", "Bills mailbox: IMAP server", "text",
+                        {"pattern": r"[A-Za-z0-9][A-Za-z0-9.\-]{2,252}", "hint": "e.g. imap.gmail.com or outlook.office365.com"}),
+    "BILLS_IMAP_PORT": ("bills", "Bills mailbox: IMAP port", "int", {"min": 1, "max": 65535, "default": 993}),
+    "BILLS_IMAP_USER": ("bills", "Bills mailbox: login", "text",
+                        {"pattern": r"[^\s]{3,200}", "hint": "the mailbox's login, usually its email address"}),
+    "BILLS_IMAP_PASSWORD": ("bills", "Bills mailbox: password", "secret",
+                            {"hint": "for Gmail or Microsoft 365 use an app password"}),
+    "BILLS_IMAP_FOLDER": ("bills", "Bills mailbox: folder to read", "text",
+                          {"pattern": r"[A-Za-z0-9 _./\-\[\]]{1,100}", "default": "INBOX"}),
+    "BILLS_ADDRESS": ("bills", "Address bills are sent to", "text",
+                      {"pattern": r"[^@\s+]+@[^@\s]+\.[^@\s]+",
+                       "hint": "each building gets name+code@domain (the mailbox must accept + addresses; Gmail and Microsoft 365 do). Empty = the login"}),
+    "BILLS_SPIKE_PERCENT": ("bills", "Flag a bill this much above normal (%)", "number",
+                            {"min": 10, "max": 500, "default": 50, "hint": "compared with the last 3 bills, and the same month last year"}),
+    "BILLS_REMIND_DAYS": ("bills", "Remind about unpaid bills this many days before they're due", "int",
+                          {"min": 0, "max": 30, "default": 5}),
     # Monitoring
     "SENTRY_DSN": ("monitoring", "Sentry error-monitoring DSN", "secret",
                    {"pattern": r"https://[A-Za-z0-9]+@[A-Za-z0-9.\-]+(/[0-9]+)", "hint": "https://…@….ingest.sentry.io/123"}),
 }
 SECTIONS = [("payments", "Payments (Stripe)"), ("site", "Web address"), ("rent", "Rent rules"),
-            ("devices", "Gates & cameras"), ("logins", "Sign-in, logins & uploads"), ("monitoring", "Monitoring")]
+            ("devices", "Gates & cameras"), ("logins", "Sign-in, logins & uploads"), ("bills", "Building bills inbox"),
+            ("monitoring", "Monitoring")]
 SERVER_ONLY = ["SECRET_KEY", "JWT_SECRET_KEY", "DATABASE_URL", "INTEGRATION_ENC_KEY", "FLASK_ENV", "FLASK_DEBUG"]
 
 _cache = {"at": 0.0, "data": None}

@@ -78,6 +78,16 @@ export default function PropertyDetailScreen({ route, navigation }) {
         <Row label="Rent/mo" value={property.rent_amount != null ? `$${Number(property.rent_amount).toLocaleString()}` : null} />
       </View>
 
+      {/* Bills this building owes (electric, gas, water...) */}
+      <TouchableOpacity style={styles.section} activeOpacity={0.8}
+        onPress={() => navigation.navigate('Bills', { propertyId: property.id, propertyName: property.name })}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Text style={styles.sectionTitle}>Building bills</Text>
+          <Text style={{ color: '#4f8ef7', fontWeight: '600' }}>Open ›</Text>
+        </View>
+        <Text style={{ color: '#94a3b8', fontSize: 13 }}>Electric, gas, water and other bills for this building: add one, check new ones, mark paid.</Text>
+      </TouchableOpacity>
+
       {/* Financials */}
       {financials && (
         <View style={styles.section}>

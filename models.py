@@ -45,6 +45,8 @@ class Property(db.Model):
     # Multi-tenancy: which organisation owns this property.
     org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # This building's own bills address: <mailbox>+<token>@<domain> (Building bills)
+    bills_token = db.Column(db.String(16), unique=True, nullable=True)
 
     rent_invoices = db.relationship("RentInvoice", backref="property", lazy=True)
     maintenance_requests = db.relationship("MaintenanceRequest", backref="property", lazy=True)
@@ -326,6 +328,8 @@ class Organization(db.Model):
     # (Server settings → Your platform fee). No cut at all until fee_free_until (a free trial).
     platform_fee_percent = db.Column(db.Float, nullable=True)
     fee_free_until = db.Column(db.Date, nullable=True)
+    # One bills address for the whole client (the building is then matched by account number)
+    bills_token = db.Column(db.String(16), unique=True, nullable=True)
 
 
 class LoginAttempt(db.Model):
@@ -675,3 +679,55 @@ class SyncRun(db.Model):
     started_at = db.Column(db.DateTime, default=datetime.utcnow)
     ok = db.Column(db.Boolean, default=False)
     summary = db.Column(db.Text)                                 # JSON stats / error text
+
+
+class BuildingBill(db.Model):
+    """A bill the building owes (electric, gas, water, trash...), e-mailed in or uploaded, read by text
+    recognition and confirmed by a person. status: review (just arrived, details to check) | unpaid | paid | void."""
+    __tablename__ = "building_bill"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=False, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=True, index=True)
+    status = db.Column(db.String(10), nullable=False, default="review", index=True)
+    vendor = db.Column(db.String(120))
+    category = db.Column(db.String(20))
+    account_number = db.Column(db.String(64), index=True)
+    amount = db.Column(Money, nullable=True)
+    due_date = db.Column(db.Date, nullable=True, index=True)
+    bill_date = db.Column(db.Date, nullable=True)
+    period_start = db.Column(db.Date, nullable=True)
+    period_end = db.Column(db.Date, nullable=True)
+    usage = db.Column(db.Float, nullable=True)
+    usage_unit = db.Column(db.String(12), nullable=True)
+    source = db.Column(db.String(10))                         # email | upload
+    file_path = db.Column(db.String(255))
+    file_name = db.Column(db.String(255))
+    file_sha256 = db.Column(db.String(64), index=True)
+    email_from = db.Column(db.String(255))
+    email_subject = db.Column(db.String(255))
+    message_key = db.Column(db.String(300), index=True)       # Message-ID + part, so a re-read e-mail isn't added twice
+    raw_text = db.Column(db.Text)
+    guesses = db.Column(db.Text)                              # JSON: what the reader found, before any correction
+    read_note = db.Column(db.String(255))
+    alert_level = db.Column(db.String(10))                    # spike | seasonal | None
+    alert = db.Column(db.String(500))
+    paid_on = db.Column(db.Date)
+    paid_method = db.Column(db.String(30))
+    paid_note = db.Column(db.String(255))
+    paid_by = db.Column(db.Integer)
+    reminded = db.Column(db.String(10))                       # soon | overdue — last reminder stage sent
+    confirmed_by = db.Column(db.Integer)
+    confirmed_at = db.Column(db.DateTime)
+    created_by = db.Column(db.Integer)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    property = db.relationship("Property")
+
+
+class JobStatus(db.Model):
+    """Last result of a background job, for showing in the app (e.g. 'bills inbox checked 10:05, 2 added')."""
+    __tablename__ = "job_status"
+    name = db.Column(db.String(40), primary_key=True)
+    ran_at = db.Column(db.DateTime)
+    ok = db.Column(db.Boolean)
+    detail = db.Column(db.String(500))

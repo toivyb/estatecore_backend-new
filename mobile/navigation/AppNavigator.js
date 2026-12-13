@@ -30,6 +30,7 @@ import TenantHomeScreen      from '../screens/TenantHomeScreen';
 // ── New feature screens ───────────────────────────────────────────────────────
 import NotificationsScreen   from '../screens/NotificationsScreen';
 import ServerSettingsScreen  from '../screens/ServerSettingsScreen';
+import BillsScreen           from '../screens/BillsScreen';
 import ResetPasswordScreen   from '../screens/ResetPasswordScreen';
 import BroadcastScreen       from '../screens/BroadcastScreen';
 import LeasesScreen          from '../screens/LeasesScreen';
@@ -122,6 +123,7 @@ export default function AppNavigator() {
         <Stack.Screen name="Users" component={UsersScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Settings" component={SettingsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="ServerSettings" component={ServerSettingsScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Bills" component={BillsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="MyJobs" component={MyJobsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Audit" component={AuditScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Clients" component={ClientsScreen} options={{ headerShown: false }} />

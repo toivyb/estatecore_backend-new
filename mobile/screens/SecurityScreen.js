@@ -5,6 +5,7 @@ import {
   View, Text, StyleSheet, FlatList, TouchableOpacity, Image,
   RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
+import { fileUrl } from '../utils/fileUrl';
 import { securityService } from '../api/services';
 
 const SEV_COLOR = { high: '#f87171', medium: '#f59e0b', low: '#475569' };
@@ -54,7 +55,7 @@ export default function SecurityScreen({ navigation }) {
         <Text style={styles.cardTitle} numberOfLines={2}>{item.summary || item.kind}</Text>
         <Text style={[styles.sev, { color: SEV_COLOR[item.severity] }]}>{item.severity}</Text>
       </View>
-      {item.snapshot_url ? <Image source={{ uri: item.snapshot_url }} style={styles.snap} resizeMode="cover" /> : null}
+      {item.snapshot_url ? <Image source={{ uri: fileUrl(item.snapshot_url) }} style={styles.snap} resizeMode="cover" /> : null}
       <Text style={styles.meta}>
         {new Date(item.occurred_at).toLocaleString()}
         {item.confidence != null ? `  ·  ${Math.round(item.confidence * 100)}% confidence` : ''}
