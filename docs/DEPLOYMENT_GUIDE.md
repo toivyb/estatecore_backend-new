@@ -50,7 +50,7 @@ pip install -r requirements-ai.txt
 
 # Initialize database
 python scripts/reset_db.py
-python scripts/seed.py
+python scripts/create_super_admin.py
 
 # Run development server
 python main.py
@@ -88,7 +88,7 @@ docker-compose up -d
 #### 3. Initialize Database
 ```bash
 docker exec -it estatecore-backend python scripts/reset_db.py
-docker exec -it estatecore-backend python scripts/seed.py
+docker exec -it estatecore-backend python scripts/create_super_admin.py
 ```
 
 ### Option 2: Traditional Server Deployment
@@ -178,7 +178,7 @@ git push heroku main
 
 # Initialize database
 heroku run python scripts/reset_db.py
-heroku run python scripts/seed.py
+heroku run python scripts/create_super_admin.py
 ```
 
 #### AWS/Azure/GCP

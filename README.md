@@ -24,7 +24,7 @@ and an Appwrite experiment in `functions/` (not part of the Flask deployment des
 - Package-theft and break-in alerts are rules on top of camera events (see `camera_routes.classify`), not a vision model run by this server.
 - Utility forecast has no data source in this repo.
 - Load, penetration and real-device testing have not been done. Treat as pre-production until you have run it with real data.
-- Legacy files in the repo history contain demo credentials (e.g. `LOGIN_CREDENTIALS.txt`, `prefill_users.py`). Rotate any credential that was ever used in production, and remove these files.
+- Demo-credential files were removed from the working tree, but they remain in git history. Rotate any credential that was ever used outside a throwaway database, and create your first admin with `scripts/create_super_admin.py` (password from env/prompt, 12+ characters).
 
 ## Run locally
 

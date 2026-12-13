@@ -265,7 +265,7 @@ Continue with the same pattern for:
 1. Go to **Auth > Users**
 2. Click **Create User**
 3. Email: `admin@estatecore.com`
-4. Password: `REMOVED-DEMO-PASSWORD` (change this!)
+4. Password: choose a strong, unique password
 5. Name: `Admin User`
 
 ### 3.2 Alternative: Use Registration
