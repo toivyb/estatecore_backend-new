@@ -77,19 +77,29 @@ def get_client(cid):
     for l in Lease.query.filter(Lease.org_id == cid, Lease.status.in_(["active", "pending_signature"])).order_by(Lease.id).all():
         leases[l.tenant_id] = l
     pname = {p.id: p.name for p in props}
-    out_props = []
-    for p in props:
-        occupied = sum(1 for l in leases.values() if l.property_id == p.id)
-        out_props.append({"id": p.id, "name": p.name, "address": p.address, "units": p.units, "occupied": occupied})
+    from rent_status import tenant_rent_summary
     out_tenants = []
     for t in tenants:
         l = leases.get(t.id)
-        out_tenants.append({"id": t.id, "name": t.name, "email": t.email,
+        r = tenant_rent_summary(t.id)
+        out_tenants.append({"id": t.id, "name": t.name, "email": t.email, "phone": t.phone,
+                            "property_id": l.property_id if l else None,
                             "property_name": pname.get(l.property_id) if l else None,
                             "unit_number": l.unit_number if l else None,
                             "monthly_rent": l.monthly_rent if l else None,
-                            "lease_status": l.status if l else None})
-    return jsonify({**_summary(org), "property_list": out_props, "tenant_list": out_tenants})
+                            "lease_status": l.status if l else None,
+                            "rent_status": r["rent_status"], "balance": r["balance"]})
+    out_props = []
+    for p in props:
+        inside = [t for t in out_tenants if t["property_id"] == p.id]
+        inside.sort(key=lambda t: (0, int(t["unit_number"])) if (t["unit_number"] or "").isdigit() else (1, t["unit_number"] or ""))
+        out_props.append({"id": p.id, "name": p.name, "address": p.address, "units": p.units,
+                          "occupied": sum(1 for t in inside if t["lease_status"] == "active"),
+                          "reserved": sum(1 for t in inside if t["lease_status"] == "pending_signature"),
+                          "tenants": inside})
+    unplaced = [t for t in out_tenants if t["property_id"] is None]
+    return jsonify({**_summary(org), "property_list": out_props, "tenant_list": out_tenants,
+                    "unassigned_tenants": unplaced})
 
 
 @clients_bp.route("/clients/<int:cid>", methods=["PUT", "PATCH"])

@@ -16,6 +16,27 @@ def get_settings(org_id):
     return decrypt_config(row.data_encrypted) if row and row.data_encrypted else {}
 
 
+def platform_org_id():
+    """The organisation whose settings the platform operator saved: used for clients without their own."""
+    from models import User
+    u = (User.query.filter(User.role == "platform_admin", User.org_id.isnot(None))
+         .order_by(User.id).first())
+    return u.org_id if u else None
+
+
+def mail_settings(org_id):
+    """(settings, source) for email: the organisation's own, else the operator's."""
+    s = get_settings(org_id)
+    if s.get("smtp_host") and s.get("mail_from"):
+        return s, "app"
+    pid = platform_org_id()
+    if pid and pid != org_id:
+        p = get_settings(pid)
+        if p.get("smtp_host") and p.get("mail_from"):
+            return p, "platform"
+    return {}, None
+
+
 def save_settings(org_id, updates):
     from datetime import datetime
     row = OrgSettings.query.filter_by(org_id=org_id).first()

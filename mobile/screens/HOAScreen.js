@@ -87,7 +87,9 @@ export default function HOAScreen() {
     if (tab === 'Plans') return hoaService.createDues({ property_id: v.property_id, name: v.name, amount: parseFloat(v.amount), frequency: v.frequency || 'monthly' });
     if (tab === 'Members') return hoaService.addMember({ property_id: v.property_id, user_id: v.user_id, unit_number: v.unit_number });
     if (tab === 'Violations') return hoaService.createViolation({ member_id: v.member_id, category: v.category, description: v.description });
-    return hoaService.createAnnouncement({ property_id: v.property_id, kind: v.kind || 'notice', title: v.title, body: v.body, meeting_at: v.meeting_at, location: v.location });
+    const r = await hoaService.createAnnouncement({ property_id: v.property_id, kind: v.kind || 'notice', title: v.title, body: v.body, meeting_at: v.meeting_at, location: v.location });
+    if (r && r.msg) Alert.alert('Announcement posted', r.msg);
+    return r;
   };
 
   const act = async (fn) => {

@@ -47,6 +47,10 @@ export default function SettingsScreen({ navigation }) {
     ...((v && v.provider === 'meta') ? [{ key: 'meta_phone_id', label: 'Phone number ID', required: true }]
       : [{ key: 'twilio_sid', label: 'Twilio Account SID', required: true }, { key: 'whatsapp_from', label: 'WhatsApp sender number (+1…)', keyboard: 'phone-pad', required: true }]),
     { key: 'token', label: w.has_token ? 'Auth token / access token (blank keeps saved)' : 'Auth token / access token', secure: true },
+    ...((v && v.provider === 'meta')
+      ? [{ key: 'wa_template', label: 'Approved template name (for announcements)', placeholder: 'e.g. tenant_notice' },
+         { key: 'wa_template_lang', label: 'Template language code', placeholder: 'en_US' }]
+      : [{ key: 'twilio_content_sid', label: 'Approved template Content SID (for announcements)', placeholder: 'HX…' }]),
   ];
 
   return (
@@ -63,10 +67,11 @@ export default function SettingsScreen({ navigation }) {
           <ThemeToggle style={{ marginRight: 0 }} />
         </View>
 
+        {d.shared_with_clients ? <Text style={[s.sub, { marginBottom: 6 }]}>As platform admin, the email and WhatsApp you set here are also used for every client that hasn't set up its own.</Text> : null}
         <Text style={s.label}>Email</Text>
         <View style={s.card}>
-          <Text style={s.status}>{e.active_source ? `✅ On (${e.active_source === 'app' ? 'set here' : 'set on the server'})` : '⚠️ Not set up — no emails are being sent'}</Text>
-          <Text style={s.sub}>Maintenance alerts to staff and password-reset links use this. {e.smtp_host ? `Server: ${e.smtp_host}:${e.smtp_port}` : ''}</Text>
+          <Text style={s.status}>{e.active_source ? `✅ On (${({ app: 'set here', platform: "using the platform operator's email", server: 'set on the server' })[e.active_source] || 'on'})` : '⚠️ Not set up — no emails are being sent'}</Text>
+          <Text style={s.sub}>Announcements to tenants, maintenance alerts to staff and password-reset links use this. {e.smtp_host ? `Server: ${e.smtp_host}:${e.smtp_port}` : ''}</Text>
           <View style={s.btnRow}>
             <TouchableOpacity style={s.btn} onPress={() => setForm('email')}><Text style={s.btnText}>{e.smtp_host ? 'Change' : 'Set up'}</Text></TouchableOpacity>
             {!!e.active_source && <TouchableOpacity style={s.btn2} onPress={() => setForm('testEmail')}><Text style={s.btn2Text}>Send test email</Text></TouchableOpacity>}
@@ -76,7 +81,8 @@ export default function SettingsScreen({ navigation }) {
         <Text style={s.label}>WhatsApp</Text>
         <View style={s.card}>
           <Text style={s.status}>{w.configured ? `✅ On (${w.provider === 'meta' ? 'Meta Cloud API' : 'Twilio'})` : '⚠️ Not set up'}</Text>
-          <Text style={s.sub}>Maintenance staff with a phone number get a WhatsApp message for new jobs. With Meta, messages outside 24 hours need an approved template.</Text>
+          <Text style={s.sub}>Announcements go to tenants with a mobile number, and new jobs to maintenance staff. WhatsApp only delivers messages the person didn't start if you use a template approved by Meta (one variable, {'{{1}}'}, holding the message).{w.wa_template || w.twilio_content_sid ? ` Template in use: ${w.wa_template || w.twilio_content_sid}.` : ' No template saved yet, so messages outside a 24-hour chat window will be refused.'}</Text>
+          {w.configured && !w.own ? <Text style={s.sub}>Using the platform operator's WhatsApp.</Text> : null}
           <View style={s.btnRow}>
             <TouchableOpacity style={s.btn} onPress={() => setForm('whatsapp')}><Text style={s.btnText}>{w.configured ? 'Change' : 'Set up'}</Text></TouchableOpacity>
             {w.configured && <TouchableOpacity style={s.btn2} onPress={() => setForm('testWa')}><Text style={s.btn2Text}>Send test message</Text></TouchableOpacity>}
@@ -105,7 +111,7 @@ export default function SettingsScreen({ navigation }) {
         fields={[{ key: 'to', label: 'Send to (blank = your own email)', keyboard: 'email-address' }]} onClose={() => setForm(null)}
         onSubmit={async (v) => { const r = await settingsService.testEmail(v.to); msg('Email', r.message); }} />
       <FormModal visible={form === 'whatsapp'} title="WhatsApp settings" submitLabel="Save"
-        initialValues={{ provider: w.provider || 'twilio', twilio_sid: w.twilio_sid || '', whatsapp_from: w.whatsapp_from || '', meta_phone_id: w.meta_phone_id || '' }}
+        initialValues={{ provider: w.provider || 'twilio', twilio_sid: w.twilio_sid || '', whatsapp_from: w.whatsapp_from || '', meta_phone_id: w.meta_phone_id || '', wa_template: w.wa_template || '', wa_template_lang: w.wa_template_lang || 'en_US', twilio_content_sid: w.twilio_content_sid || '' }}
         fields={waFields} onClose={() => setForm(null)}
         onSubmit={async (v) => { await settingsService.saveWhatsapp(v); await load(); }} />
       <FormModal visible={form === 'testWa'} title="Send a test WhatsApp" submitLabel="Send" initialValues={{ to: '' }}

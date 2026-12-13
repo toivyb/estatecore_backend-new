@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Modal, View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, KeyboardAvoidingView, Platform } from 'react-native';
+import { Modal, View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
 
 // fields: [{ key, label, placeholder?, secure?, keyboard?, required? }]
 // onSubmit(values) -> Promise; the modal closes on success and shows the error otherwise.
@@ -29,6 +29,7 @@ export default function FormModal({ visible, title, fields, submitLabel = 'Save'
       <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={s.card}>
           <Text style={s.title}>{title}</Text>
+          <ScrollView style={{ flexGrow: 0 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
           {fieldList.map(f => (
             <View key={f.key} style={{ marginBottom: 12 }}>
               <Text style={s.label}>{f.label}{f.required ? ' *' : ''}</Text>
@@ -45,6 +46,7 @@ export default function FormModal({ visible, title, fields, submitLabel = 'Save'
               />)}
             </View>
           ))}
+          </ScrollView>
           {error ? <Text style={s.error}>{error}</Text> : null}
           <View style={s.row}>
             <TouchableOpacity style={[s.btn, s.cancel]} onPress={close} disabled={busy}><Text style={s.cancelText}>Cancel</Text></TouchableOpacity>
@@ -60,7 +62,7 @@ export default function FormModal({ visible, title, fields, submitLabel = 'Save'
 
 const s = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'center', padding: 20 },
-  card: { backgroundColor: '#13161f', borderRadius: 14, padding: 20, borderWidth: 1, borderColor: '#2e3450', maxWidth: 480, width: '100%', alignSelf: 'center' },
+  card: { backgroundColor: '#13161f', borderRadius: 14, padding: 20, borderWidth: 1, borderColor: '#2e3450', maxWidth: 480, width: '100%', alignSelf: 'center', maxHeight: '92%' },
   title: { color: '#e2e8f0', fontSize: 18, fontWeight: '700', marginBottom: 16 },
   label: { color: '#94a3b8', fontSize: 12, marginBottom: 6 },
   input: { backgroundColor: '#1a1d27', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, color: '#e2e8f0', fontSize: 15, borderWidth: 1, borderColor: '#2e3450' },

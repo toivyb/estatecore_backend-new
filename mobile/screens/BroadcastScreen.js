@@ -8,10 +8,15 @@ import {
   ScrollView, KeyboardAvoidingView, Platform, Alert, FlatList,
 } from 'react-native';
 import { notificationService, propertyService } from '../api/services';
+import { authService } from '../api/AuthService';
 
 const TYPE_OPTIONS = ['announcement', 'maintenance', 'info'];
 
-export default function BroadcastScreen() {
+export default function BroadcastScreen({ route, navigation }) {
+  const params = (route && route.params) || {};
+  const clientId = params.clientId || null;
+  const [role, setRole] = useState(null);
+  const [lastResult, setLastResult] = useState(null);
   const [title,      setTitle]      = useState('');
   const [body,       setBody]       = useState('');
   const [type,       setType]       = useState('announcement');
@@ -22,9 +27,12 @@ export default function BroadcastScreen() {
   const [tab,        setTab]        = useState('compose'); // 'compose' | 'history'
 
   useEffect(() => {
-    propertyService.getAll().then(setProperties).catch(console.error);
+    if (params.properties) setProperties(params.properties);
+    else propertyService.getAll().then(setProperties).catch(console.error);
+    authService.getUser().then(u => setRole(u && u.role)).catch(() => {});
+    if (params.clientName && navigation) navigation.setOptions({ title: `Message ${params.clientName}` });
     loadHistory();
-  }, []);
+  }, []); // eslint-disable-line
 
   const loadHistory = async () => {
     try {
@@ -45,9 +53,11 @@ export default function BroadcastScreen() {
         body:  body.trim(),
         type,
         property_id: propertyId || undefined,
+        client_id: clientId || undefined,
       });
-      Alert.alert('Sent!', res.msg);
-      setTitle(''); setBody('');
+      setLastResult(res);
+      Alert.alert(res.recipients ? 'Message sent' : 'Not sent', res.msg);
+      if (res.recipients) { setTitle(''); setBody(''); }
       loadHistory();
     } catch (e) {
       Alert.alert('Error', e.message || 'Failed to send broadcast');
@@ -86,7 +96,7 @@ export default function BroadcastScreen() {
                 onPress={() => setPropertyId(null)}
               >
                 <Text style={[styles.propChipText, !propertyId && styles.propChipTextActive]}>
-                  All Tenants
+                  {params.clientName ? `All tenants of ${params.clientName}` : 'All tenants'}
                 </Text>
               </TouchableOpacity>
               {properties.map(p => (
@@ -101,6 +111,11 @@ export default function BroadcastScreen() {
                 </TouchableOpacity>
               ))}
             </ScrollView>
+
+            {role === 'platform_admin' && !clientId ? (
+              <Text style={styles.note}>This reaches tenants of EVERY client. To message one client, open that client and tap "Message tenants".</Text>
+            ) : null}
+            <Text style={styles.note}>Tenants see it in the app. It is also emailed (and sent by WhatsApp to tenants with a mobile number) when those are set up in Settings.</Text>
 
             <Text style={styles.label}>Type</Text>
             <View style={styles.typeRow}>
@@ -144,9 +159,14 @@ export default function BroadcastScreen() {
               disabled={sending}
             >
               <Text style={styles.sendBtnText}>
-                {sending ? 'Sending…' : '📤 Send Broadcast'}
+                {sending ? 'Sending…' : '📤 Send'}
               </Text>
             </TouchableOpacity>
+            {lastResult ? (
+              <View style={styles.result}>
+                <Text style={styles.resultText}>{lastResult.msg}</Text>
+              </View>
+            ) : null}
           </ScrollView>
         </KeyboardAvoidingView>
       ) : (
@@ -217,4 +237,8 @@ const styles = StyleSheet.create({
   histBody:           { color: '#94a3b8', fontSize: 13, lineHeight: 18, marginBottom: 8 },
   histMeta:           { color: '#475569', fontSize: 11 },
   empty:              { color: '#475569', textAlign: 'center', paddingTop: 60 },
+  note:               { color: '#64748b', fontSize: 12, marginTop: 10, lineHeight: 17 },
+  result:             { backgroundColor: '#13161f', borderRadius: 10, padding: 14, marginTop: 16,
+                        borderWidth: 1, borderColor: '#1e2130' },
+  resultText:         { color: '#cbd5e1', fontSize: 13, lineHeight: 19 },
 });

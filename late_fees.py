@@ -42,6 +42,13 @@ def apply_late_fees(app=None):
         for inv in overdue:
             if is_shadow(inv.org_id):      # another platform bills this org: never add fees on top
                 continue
+            if getattr(inv, "kind", None) == "deposit":      # a security deposit is never charged a late fee
+                continue
+            if getattr(inv, "kind", None) == "first_month" and inv.lease_id:
+                from models import Lease
+                held = Lease.query.get(inv.lease_id)
+                if held and held.status in ("pending_signature", "cancelled"):
+                    continue                 # not late while the lease is still waiting to be signed
             already = LateFeeCharge.query.filter_by(invoice_id=inv.id).first()
             if already:
                 continue

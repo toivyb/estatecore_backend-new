@@ -70,4 +70,5 @@ export async function saveMode(m) {
   } catch { /* ignore */ }
   mode = m;
 }
-export const tc = mapColor;
+// For colours written inline (not in a StyleSheet): remapped only in light mode.
+export const tc = (v) => (light ? mapColor(v) : v);

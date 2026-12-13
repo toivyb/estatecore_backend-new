@@ -44,6 +44,8 @@ function Register-EC($name, $script) {
 }
 Register-EC "EstateCore Backend" "run-backend.ps1"
 Register-EC "EstateCore App" "run-app.ps1"
+# Also check every 5 minutes and start them again if they ever stopped (not only at login)
+& "$root\scripts\windows\keep-running.ps1"
 
 Write-Host ""
 Write-Host "Done. Open http://localhost:19006 in a minute (first start installs packages)."

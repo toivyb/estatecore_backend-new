@@ -4,9 +4,11 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
-import { dashboardService } from '../api/services';
+import { dashboardService, clientService } from '../api/services';
 import { authService } from '../api/AuthService';
 import ThemeToggle from '../components/ThemeToggle';
+import FormModal from '../components/FormModal';
+import BuildingList from '../components/BuildingList';
 import { tc } from '../theme';
 
 const StatCard = ({ label, value, color = '#4f8ef7', sub }) => (
@@ -22,6 +24,8 @@ export default function DashboardScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [role, setRole] = useState(null);
+  const [more, setMore] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   useEffect(() => { authService.getUser().then(u => setRole(u && u.role)).catch(() => {}); }, []);
 
   const load = useCallback(async (silent = false) => {
@@ -41,7 +45,8 @@ export default function DashboardScreen({ navigation }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const onRefresh = () => { setRefreshing(true); load(true); };
+  const onRefresh = () => { setRefreshing(true); setReloadKey(k => k + 1); load(true); };
+  useEffect(() => navigation.addListener('focus', () => { setReloadKey(k => k + 1); load(true); }), [navigation, load]);
 
   const logout = async () => {
     await authService.logout();
@@ -79,6 +84,7 @@ export default function DashboardScreen({ navigation }) {
               label="Occupancy"
               value={metrics?.occupancy_rate != null ? `${Math.round(metrics.occupancy_rate)}%` : null}
               color="#f59e0b"
+              sub={metrics?.total_units != null ? `${metrics.occupied_units} of ${metrics.total_units} units` : null}
             />
             <StatCard
               label="Open Issues"
@@ -103,9 +109,17 @@ export default function DashboardScreen({ navigation }) {
             />
           </View>
 
-          {/* Nav tiles */}
-          <Text style={styles.sectionLabel}>Manage</Text>
-          {[
+          {role === 'platform_admin' ? (
+            <ClientsBlock navigation={navigation} reloadKey={reloadKey} />
+          ) : null}
+
+          {/* Nav tiles (for the platform admin they sit behind "More tools") */}
+          {role === 'platform_admin' ? (
+            <TouchableOpacity onPress={() => setMore(m => !m)} style={styles.moreBtn}>
+              <Text style={styles.moreText}>{more ? '▾' : '▸'}  More tools</Text>
+            </TouchableOpacity>
+          ) : role ? <Text style={styles.sectionLabel}>Manage</Text> : null}
+          {role && (role !== 'platform_admin' || more) && [
             { label: '🏢  Properties',    screen: 'Properties',     color: '#1e2a45' },
             { label: '👥  Tenants',       screen: 'Tenants',        color: '#1a2e25' },
             { label: '🔧  Maintenance',   screen: 'Maintenance',    color: '#2a1f1f' },
@@ -117,7 +131,6 @@ export default function DashboardScreen({ navigation }) {
             { label: '🏘️  HOA',            screen: 'HOA',            color: '#1f2a2a' },
             { label: '🎥  Security',       screen: 'Security',       color: '#2a1a1a' },
             { label: '🤖  AI Insights',   screen: 'AIInsights',     color: '#1a1f35' },
-            ...(role === 'platform_admin' ? [{ label: '🏛️  Clients', screen: 'Clients', color: '#1e2a45' }] : []),
             ...(role === 'super_admin' || role === 'platform_admin' ? [
               { label: '🧑‍💼  Team logins',   screen: 'Users',          color: '#1e2a45' },
               { label: '⚙️  Settings',      screen: 'Settings',       color: '#1a1f35' },
@@ -136,6 +149,82 @@ export default function DashboardScreen({ navigation }) {
           ))}
         </ScrollView>
       )}
+    </View>
+  );
+}
+
+// Platform admin: every client, and under each one their buildings with the tenants inside.
+function ClientsBlock({ navigation, reloadKey }) {
+  const [rows, setRows] = useState(null);
+  const [open, setOpen] = useState({});          // client id -> detail (buildings + tenants) once loaded
+  const [adding, setAdding] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const list = await clientService.list();
+      setRows(list);
+      // keep open clients up to date
+      const ids = Object.keys(open);
+      if (ids.length) {
+        const fresh = {};
+        await Promise.all(ids.map(async (id) => { try { fresh[id] = await clientService.get(id); } catch { /* gone */ } }));
+        setOpen(fresh);
+      }
+    } catch (e) {
+      if (e.message !== 'SESSION_EXPIRED') Alert.alert('Could not load clients', e.message);
+    }
+  }, [open]);
+  useEffect(() => { load(); }, [reloadKey]); // eslint-disable-line
+
+  const toggle = async (c) => {
+    if (open[c.id]) { const n = { ...open }; delete n[c.id]; setOpen(n); return; }
+    try { const d = await clientService.get(c.id); setOpen(o => ({ ...o, [c.id]: d })); }
+    catch (e) { Alert.alert('Could not open', e.message); }
+  };
+
+  return (
+    <View>
+      <View style={styles.clientsHead}>
+        <Text style={[styles.sectionLabel, { marginTop: 0, marginBottom: 0 }]}>Clients{rows ? ` (${rows.length})` : ''}</Text>
+        <TouchableOpacity onPress={() => setAdding(true)}><Text style={styles.addLink}>+ Add client</Text></TouchableOpacity>
+      </View>
+      {rows === null ? <ActivityIndicator color="#4f8ef7" style={{ marginVertical: 20 }} /> :
+        rows.length === 0 ? <Text style={styles.emptyText}>No clients yet. Tap + Add client.</Text> :
+        rows.map(c => (
+          <View key={c.id} style={styles.clientCard}>
+            <View style={styles.clientRow}>
+              <TouchableOpacity style={{ flex: 1 }} onPress={() => toggle(c)} activeOpacity={0.7}>
+                <Text style={styles.clientName}>{open[c.id] ? '▾' : '▸'}  {c.name}</Text>
+                <Text style={styles.clientSub}>{c.properties} building{c.properties === 1 ? '' : 's'} · {c.tenants} tenant{c.tenants === 1 ? '' : 's'}{c.owners.length ? ` · ${c.owners[0].email}` : ''}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => navigation.navigate('ClientDetail', { id: c.id, name: c.name })} style={styles.openBtn}>
+                <Text style={styles.openText}>Open ›</Text>
+              </TouchableOpacity>
+            </View>
+            {open[c.id] ? (
+              <View style={{ paddingHorizontal: 10, paddingBottom: 6 }}>
+                <BuildingList compact
+                  buildings={open[c.id].property_list}
+                  unassigned={open[c.id].unassigned_tenants || []}
+                  onOpenBuilding={(p) => navigation.navigate('PropertyDetail', { property: p })}
+                  onOpenTenant={(t) => navigation.navigate('TenantDetail', { tenant: t })} />
+              </View>
+            ) : null}
+          </View>
+        ))}
+      <FormModal visible={adding} title="Add client" submitLabel="Add client"
+        fields={[
+          { key: 'name', label: 'Client / company name', required: true },
+          { key: 'owner_name', label: 'Owner name', placeholder: 'optional' },
+          { key: 'owner_email', label: 'Owner login email', keyboard: 'email-address', placeholder: 'optional, lets them log in' },
+          { key: 'owner_password', label: 'Owner temporary password (12+ characters)', secure: true, placeholder: 'needed if you add an email' },
+        ]}
+        onClose={() => setAdding(false)}
+        onSubmit={async (v) => {
+          const c = await clientService.create({ name: v.name, owner_name: v.owner_name || '', owner_email: v.owner_email || '', owner_password: v.owner_password || '' });
+          await load();
+          navigation.navigate('ClientDetail', { id: c.id, name: c.name });
+        }} />
     </View>
   );
 }
@@ -166,4 +255,15 @@ const styles = StyleSheet.create({
   },
   navTileText: { fontSize: 16, color: '#e2e8f0', fontWeight: '500' },
   navArrow: { fontSize: 22, color: '#475569' },
+  clientsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, marginBottom: 10 },
+  addLink: { color: '#4f8ef7', fontSize: 14, fontWeight: '600' },
+  emptyText: { color: '#475569', fontSize: 13, marginBottom: 10 },
+  clientCard: { backgroundColor: '#13161f', borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: '#1e2130' },
+  clientRow: { flexDirection: 'row', alignItems: 'center', padding: 14 },
+  clientName: { fontSize: 16, fontWeight: '700', color: '#e2e8f0' },
+  clientSub: { fontSize: 12, color: '#64748b', marginTop: 3 },
+  openBtn: { backgroundColor: '#1e3a5f', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, marginLeft: 10 },
+  openText: { color: '#93c5fd', fontWeight: '700', fontSize: 13 },
+  moreBtn: { paddingVertical: 12, marginTop: 8 },
+  moreText: { color: '#94a3b8', fontSize: 14, fontWeight: '600' },
 });

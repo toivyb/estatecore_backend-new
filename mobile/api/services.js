@@ -65,6 +65,7 @@ export const tenantService = {
   update:        (id, data) => apiClient.put(`/tenants/${id}`, data),
   remove:        (id)       => apiClient.delete(`/tenants/${id}`),
   getPayments:   (id)       => apiClient.get(`/tenants/${id}/payments`),
+  getBills:      (id)       => apiClient.get(`/invoices?tenant_id=${id}&paid=false`),
   // POST /tenants/<id>/payments { amount, method, invoice_id? } -> applied to oldest unpaid invoice by default
   recordPayment: (id, data) => apiClient.post(`/tenants/${id}/payments`, data),
 };

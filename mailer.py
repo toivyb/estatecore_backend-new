@@ -1,4 +1,4 @@
-"""SMTP mailer. Settings saved in the app (per organisation) win; otherwise environment variables
+"""SMTP mailer. Settings saved in the app (per organisation, else the platform operator's) win; otherwise environment variables
 SMTP_HOST, SMTP_PORT (587), SMTP_USER, SMTP_PASSWORD, MAIL_FROM. Unconfigured => nothing is sent."""
 import os
 import smtplib
@@ -8,11 +8,11 @@ from flask import current_app
 
 
 def _config(org_id=None):
-    from org_settings import get_settings
-    s = get_settings(org_id) if org_id else {}
-    if s.get("smtp_host") and s.get("mail_from"):
+    from org_settings import mail_settings
+    s, source = mail_settings(org_id)           # the organisation's own settings, else the platform operator's
+    if source:
         return {"host": s["smtp_host"], "port": int(s.get("smtp_port") or 587), "user": s.get("smtp_user"),
-                "password": s.get("smtp_password") or "", "from": s["mail_from"], "source": "app"}
+                "password": s.get("smtp_password") or "", "from": s["mail_from"], "source": source}
     if os.environ.get("SMTP_HOST") and os.environ.get("MAIL_FROM"):
         return {"host": os.environ["SMTP_HOST"], "port": int(os.environ.get("SMTP_PORT", "587")),
                 "user": os.environ.get("SMTP_USER"), "password": os.environ.get("SMTP_PASSWORD", ""),

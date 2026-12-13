@@ -29,7 +29,9 @@ def test_monthly_invoices_are_generated_once_and_only_when_due(client, world, au
     r = client.post(f"/units/{u2['id']}/assign", json={"tenant_id": t2["id"], "start_date": (date.today() + timedelta(days=5)).isoformat()}, headers=h)
     sign_lease(client, h, r.get_json()["lease_id"])
     client.post("/invoices/generate", json={}, headers=h)
-    assert M.RentInvoice.query.filter_by(tenant_id=t2["id"]).count() == 0
+    assert M.RentInvoice.query.filter_by(tenant_id=t2["id"], kind="rent").count() == 0
+    # ...only the move-in charges made when the lease was prepared: deposit + first month's rent
+    assert sorted(i.kind for i in M.RentInvoice.query.filter_by(tenant_id=t2["id"]).all()) == ["deposit", "first_month"]
     assert client.post("/invoices/generate", json={"month": "nope"}, headers=h).status_code == 400
 
 

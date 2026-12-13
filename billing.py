@@ -10,8 +10,12 @@ import os
 from calendar import monthrange
 from datetime import date, datetime
 
+from sqlalchemy import or_
+
 from extensions import db
-from models import Lease, RentInvoice, Notification
+from models import Lease, RentInvoice, Notification, PaymentRecord
+
+MOVE_IN_KINDS = ("deposit", "first_month")
 
 
 def due_date_for(month_start):
@@ -40,21 +44,94 @@ def generate_monthly_invoices(month=None, org_id=None, tenant_id=None):
         if lease.start_date > due or (lease.end_date and lease.end_date < month):
             out["skipped_other"] += 1
             continue
+        if lease.start_date.replace(day=1) == month and \
+                RentInvoice.query.filter_by(lease_id=lease.id, kind="first_month").first():
+            out["skipped_existing"] += 1          # the first month's rent was charged at signing
+            continue
         exists = RentInvoice.query.filter(
             RentInvoice.tenant_id == lease.tenant_id, RentInvoice.property_id == lease.property_id,
-            RentInvoice.due_date >= month, RentInvoice.due_date <= last).first()
+            RentInvoice.due_date >= month, RentInvoice.due_date <= last,
+            or_(RentInvoice.kind.is_(None), RentInvoice.kind == "rent")).first()
         if exists:
             out["skipped_existing"] += 1
             continue
         db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id,
                                    amount_due=float(lease.monthly_rent), due_date=due, is_paid=False,
-                                   org_id=lease.org_id))
+                                   org_id=lease.org_id, kind="rent", lease_id=lease.id,
+                                   description=f"Rent {month:%B %Y}"))
         db.session.add(Notification(user_id=lease.tenant_id, title="Rent invoice", type="info", is_read=False,
                                     body=f"Your rent of ${lease.monthly_rent:.2f} is due {due.isoformat()}.",
                                     created_at=datetime.utcnow()))
         out["created"] += 1
     db.session.commit()
     return out
+
+
+# ── Move-in charges: security deposit + first month's rent, due at signing ───────────────────────────────
+def add_move_in_charges(lease):
+    """Bill the security deposit and the first month's rent for a new lease, due at signing (today).
+
+    The first month's rent covers the month the lease starts, so the monthly run skips that month for this lease.
+    Safe to call twice (one of each per lease). Organisations in shadow mode are skipped. Returns how many were made.
+    """
+    from integrations_routes import is_shadow
+    if lease.org_id and is_shadow(lease.org_id):
+        return 0
+    db.session.flush()
+    today = date.today()
+    made = []
+    for kind, amount, label in (("deposit", lease.deposit_amount, "Security deposit"),
+                                ("first_month", lease.monthly_rent, f"First month's rent ({lease.start_date:%B %Y})")):
+        try:
+            amount = round(float(amount or 0), 2)
+        except (TypeError, ValueError):
+            amount = 0
+        if amount <= 0 or RentInvoice.query.filter_by(lease_id=lease.id, kind=kind).first():
+            continue
+        db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id, amount_due=amount,
+                                   due_date=today, is_paid=False, org_id=lease.org_id, kind=kind,
+                                   description=label, lease_id=lease.id))
+        made.append(f"{label} ${amount:,.2f}")
+    if made:
+        db.session.add(Notification(user_id=lease.tenant_id, title="Due at signing", type="payment", is_read=False,
+                                    body="Due when you sign your lease: " + "; ".join(made) + ".",
+                                    created_at=datetime.utcnow()))
+    return len(made)
+
+
+def _untouched_move_in(lease):
+    """Unpaid move-in charges of this lease that have no payment against them yet."""
+    out = []
+    for inv in RentInvoice.query.filter(RentInvoice.lease_id == lease.id, RentInvoice.kind.in_(MOVE_IN_KINDS),
+                                        RentInvoice.is_paid.is_(False)).all():
+        if not PaymentRecord.query.filter_by(invoice_id=inv.id).first():
+            out.append(inv)
+    return out
+
+
+def cancel_move_in_charges(lease):
+    """The lease was never signed: drop its move-in charges that nobody has paid anything on."""
+    for inv in _untouched_move_in(lease):
+        db.session.delete(inv)
+
+
+def sync_move_in_charges(lease):
+    """Deposit or rent changed before anything was paid: keep the move-in charges in step."""
+    want = {"deposit": lease.deposit_amount, "first_month": lease.monthly_rent}
+    for inv in _untouched_move_in(lease):
+        amount = round(float(want.get(inv.kind) or 0), 2)
+        if amount <= 0:
+            db.session.delete(inv)
+        else:
+            inv.amount_due = amount
+
+
+def move_in_due_now(lease):
+    """The lease was just signed: whatever is still owed of the move-in charges is due today."""
+    today = date.today()
+    for inv in RentInvoice.query.filter(RentInvoice.lease_id == lease.id, RentInvoice.kind.in_(MOVE_IN_KINDS),
+                                        RentInvoice.is_paid.is_(False)).all():
+        inv.due_date = today
 
 
 def run_scheduled(app):

@@ -15,8 +15,16 @@ def invoice_state(inv, today=None):
     fees = round(sum(f.amount for f in LateFeeCharge.query.filter_by(invoice_id=inv.id).all()), 2)
     paid = confirmed_paid(inv)
     balance = round(max(float(inv.amount_due) + fees - paid, 0), 2)
+    kind = getattr(inv, "kind", None)
+    signing = False
+    if kind in ("deposit", "first_month") and getattr(inv, "lease_id", None):
+        from models import Lease
+        lease = Lease.query.get(inv.lease_id)
+        signing = bool(lease and lease.status == "pending_signature")
     if inv.is_paid or balance <= 0.004:
         status = "paid"
+    elif signing:
+        status = "due_at_signing"           # never late while the lease is still waiting to be signed
     elif today > inv.due_date:
         status = "late"
     elif paid > 0:
@@ -26,6 +34,7 @@ def invoice_state(inv, today=None):
     else:
         status = "upcoming"
     return {"status": status, "paid_so_far": paid, "late_fees": fees, "balance": balance,
+            "kind": kind or "rent", "description": getattr(inv, "description", None) or "Rent",
             "days_late": (today - inv.due_date).days if status == "late" else 0,
             "days_until_due": (inv.due_date - today).days if today <= inv.due_date else 0}
 
@@ -34,19 +43,20 @@ def tenant_rent_summary(tenant_id, today=None):
     """Worst status across a tenant's open invoices, plus what they owe right now."""
     from models import RentInvoice
     today = today or date.today()
-    rank = {"late": 3, "partial": 2, "due_soon": 1, "upcoming": 0, "paid": -1}
-    worst, owed_now, days_late = "current", 0.0, 0
+    rank = {"late": 4, "partial": 3, "due_at_signing": 2, "due_soon": 1, "upcoming": 0, "paid": -1}
+    worst, owed_now, days_late, total = "current", 0.0, 0, 0.0
     best = -1
     for inv in RentInvoice.query.filter_by(tenant_id=tenant_id, is_paid=False).all():
         s = invoice_state(inv, today)
         if s["status"] == "paid":
             continue
+        total += s["balance"]
         if s["status"] in ("late",):
             owed_now += s["balance"]
             days_late = max(days_late, s["days_late"])
         if rank[s["status"]] > best:
             best, worst = rank[s["status"]], s["status"]
-    return {"rent_status": worst, "overdue_balance": round(owed_now, 2), "days_late": days_late}
+    return {"rent_status": worst, "overdue_balance": round(owed_now, 2), "days_late": days_late, "balance": round(total, 2)}
 
 
 def confirmed_condition():

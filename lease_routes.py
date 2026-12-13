@@ -100,15 +100,24 @@ def create_lease():
         if not prop or prop.org_id != user.org_id:
             return jsonify({"error": "Property not in your organisation"}), 403
 
+    try:     # security deposit: one month's rent unless given (0 = no deposit)
+        deposit = float(data["monthly_rent"] if data.get("deposit_amount") in (None, "") else data["deposit_amount"])
+        float(data["monthly_rent"])
+    except (TypeError, ValueError):
+        return jsonify({"error": "monthly_rent and deposit_amount must be numbers"}), 400
+    if deposit < 0:
+        return jsonify({"error": "The deposit can't be negative"}), 400
+    from billing import add_move_in_charges, cancel_move_in_charges
     for stale in Lease.query.filter_by(tenant_id=data["tenant_id"], status="pending_signature").all():
         stale.status, stale.is_active = "cancelled", False
+        cancel_move_in_charges(stale)
     # The tenant's existing lease keeps running until this one is signed (see POST /leases/<id>/document).
     lease = Lease(
         tenant_id      = data["tenant_id"],
         property_id    = data["property_id"],
         unit_number    = data.get("unit_number"),
         monthly_rent   = data["monthly_rent"],
-        deposit_amount = data.get("deposit_amount", 0.0),
+        deposit_amount = deposit,
         start_date     = date.fromisoformat(data["start_date"]),
         end_date       = date.fromisoformat(data["end_date"]) if data.get("end_date") else None,
         is_active      = False,
@@ -132,6 +141,9 @@ def create_lease():
         created_at = datetime.utcnow(),
     )
     db.session.add(notif)
+    from units_routes import _wants_move_in
+    if _wants_move_in(data):
+        add_move_in_charges(lease)          # deposit + first month's rent, due at signing
     db.session.commit()
 
     return jsonify(_serialize(lease)), 201
@@ -154,6 +166,9 @@ def update_lease(lid):
 
     if "monthly_rent"   in data: lease.monthly_rent   = data["monthly_rent"]
     if "deposit_amount" in data: lease.deposit_amount = data["deposit_amount"]
+    if lease.status == "pending_signature" and ("monthly_rent" in data or "deposit_amount" in data):
+        from billing import sync_move_in_charges
+        sync_move_in_charges(lease)
     if "unit_number"    in data: lease.unit_number    = data["unit_number"]
     if "end_date"       in data:
         lease.end_date = date.fromisoformat(data["end_date"]) if data["end_date"] else None
@@ -187,6 +202,9 @@ def deactivate_lease(lid):
     was_pending = lease.status == "pending_signature"
     lease.is_active = False
     lease.status = "cancelled" if was_pending else "ended"
+    if was_pending:
+        from billing import cancel_move_in_charges
+        cancel_move_in_charges(lease)
     db.session.commit()
     return jsonify({"msg": "Lease cancelled" if was_pending else "Lease ended"})
 
@@ -217,6 +235,8 @@ def activate_lease(lease, user):
         other.is_active, other.status = False, "ended"
         other.end_date = other.end_date or max(date.today(), lease.start_date)
     lease.is_active, lease.status = True, "active"
+    from billing import move_in_due_now
+    move_in_due_now(lease)                 # deposit + first month still owed are due on the day it is signed
     db.session.add(Notification(user_id=lease.tenant_id, title="Welcome home", type="info", is_read=False,
                                 body=f"Your signed lease is on file. Unit {lease.unit_number or ''} is yours from {lease.start_date.isoformat()}.",
                                 created_at=datetime.utcnow()))

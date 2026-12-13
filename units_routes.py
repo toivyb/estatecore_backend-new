@@ -61,13 +61,18 @@ def assign_unit(unit, tenant, user, data):
     try:
         rent = float(data.get("monthly_rent") if data.get("monthly_rent") not in (None, "") else unit.monthly_rent)
         start = date.fromisoformat(data["start_date"]) if data.get("start_date") else date.today()
-        deposit = float(data.get("deposit_amount") or 0)
+        # Security deposit: one month's rent unless given (0 = no deposit).
+        deposit = float(rent if data.get("deposit_amount") in (None, "") else data["deposit_amount"])
     except (TypeError, ValueError):
         return jsonify({"error": "monthly_rent must be a number and start_date YYYY-MM-DD"}), 400
     if rent <= 0:
         return jsonify({"error": "Set a monthly rent on the unit (or pass monthly_rent) before assigning a tenant."}), 400
+    if deposit < 0:
+        return jsonify({"error": "The deposit can't be negative"}), 400
+    from billing import add_move_in_charges, cancel_move_in_charges
     for stale in Lease.query.filter_by(tenant_id=tenant.id, status="pending_signature").all():
         stale.status, stale.is_active = "cancelled", False        # one pending lease per tenant
+        cancel_move_in_charges(stale)
     # The tenant's current lease (if any) keeps running until the NEW lease is signed.
     lease = Lease(tenant_id=tenant.id, property_id=unit.property_id, unit_number=unit.unit_number,
                   monthly_rent=rent, deposit_amount=deposit, start_date=start, is_active=False,
@@ -76,7 +81,15 @@ def assign_unit(unit, tenant, user, data):
     db.session.add(Notification(user_id=tenant.id, title="Lease ready for signature", type="info", is_read=False,
                                 body=f"Unit {unit.unit_number} is reserved for you at ${rent:.2f}/month. Move-in starts once your signed lease is on file.",
                                 created_at=datetime.utcnow()))
+    if _wants_move_in(data):
+        add_move_in_charges(lease)          # deposit + first month's rent, due at signing
     return None
+
+
+def _wants_move_in(data):
+    """Charge deposit + first month at signing unless told not to (e.g. a tenant who already lives there)."""
+    v = data.get("move_in_charges", True)
+    return not (v is False or str(v).lower() in ("false", "0", "no"))
 
 
 @units_bp.route("/properties/<int:pid>/units", methods=["GET"])
@@ -218,6 +231,8 @@ def unassign(uid):
         held = _pending_lease(u)
         if held:                                   # cancel a reservation that was never signed
             held.status, held.is_active = "cancelled", False
+            from billing import cancel_move_in_charges
+            cancel_move_in_charges(held)
             db.session.commit()
             return jsonify(unit_dict(u, None, None))
         return jsonify({"error": "This unit is already vacant"}), 409

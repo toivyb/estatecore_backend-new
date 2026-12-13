@@ -1,15 +1,21 @@
-// One client: their properties and tenants underneath. Add here, tap a row to edit it.
+// One client: their buildings, and under each building the tenants who live there. Add and edit from here.
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, RefreshControl } from 'react-native';
 import { clientService, propertyService, tenantService, unitService } from '../api/services';
 import FormModal from '../components/FormModal';
+import BuildingList from '../components/BuildingList';
+import { tenantFields, tenantBody } from '../components/tenantForm';
+import { confirmAction } from '../utils/confirm';
+import { pickAndUploadLease } from '../utils/uploadLease';
+
+const money = (n) => `$${Number(n || 0).toLocaleString()}`;
 
 export default function ClientDetailScreen({ navigation, route }) {
   const { id } = route.params;
   const [c, setC] = useState(null);
   const [loading, setLoading] = useState(true);
   const [addProp, setAddProp] = useState(false);
-  const [addTenant, setAddTenant] = useState(false);
+  const [addTenant, setAddTenant] = useState(null);      // building the new tenant goes into ({} = any)
   const [edit, setEdit] = useState(false);
   const [vacant, setVacant] = useState([]);
 
@@ -22,18 +28,22 @@ export default function ClientDetailScreen({ navigation, route }) {
   useEffect(() => { load(); }, [load]);
   useEffect(() => navigation.addListener('focus', () => load(true)), [navigation, load]);
 
-  const openAddTenant = async () => {
+  const openAddTenant = async (building) => {
     try {
-      const lists = await Promise.all((c.property_list || []).map(async (p) => {
+      const list = building && building.id ? [building] : (c.property_list || []);
+      const lists = await Promise.all(list.map(async (p) => {
         const u = await unitService.list(p.id);
-        return (Array.isArray(u) ? u : []).filter(x => !x.occupied).map(x => ({ id: x.id, label: `${p.name} · Unit ${x.unit_number}`, sub: `$${Number(x.monthly_rent).toLocaleString()}/mo` }));
+        return (Array.isArray(u) ? u : []).filter(x => !x.occupied && !x.reserved)
+          .map(x => ({ id: x.id, label: `${p.name} · Unit ${x.unit_number}`, sub: `${money(x.monthly_rent)}/mo` }));
       }));
       setVacant(lists.flat());
-      setAddTenant(true);
+      setAddTenant(building || {});
     } catch (e) { Alert.alert('Error', e.message); }
   };
 
   if (loading || !c) return <View style={s.container}><ActivityIndicator color="#4f8ef7" style={{ marginTop: 100 }} size="large" /></View>;
+
+  const owed = (c.tenant_list || []).reduce((sum, t) => sum + Number(t.balance || 0), 0);
 
   return (
     <View style={s.container}>
@@ -46,35 +56,32 @@ export default function ClientDetailScreen({ navigation, route }) {
         <View style={s.card}>
           <Text style={s.sub}>Owner login</Text>
           <Text style={s.name}>{c.owners.length ? c.owners.map(o => `${o.name} · ${o.email}`).join('\n') : 'None yet'}</Text>
+          <Text style={[s.sub, { marginTop: 8 }]}>{c.property_list.length} building{c.property_list.length === 1 ? '' : 's'} · {c.tenant_list.length} tenant{c.tenant_list.length === 1 ? '' : 's'} · {money(owed)} owed</Text>
+        </View>
+
+        <View style={s.actions}>
+          <TouchableOpacity style={s.action} onPress={() => navigation.navigate('Broadcast', { clientId: id, clientName: c.name, properties: c.property_list.map(p => ({ id: p.id, name: p.name })) })}>
+            <Text style={s.actionText}>📢  Message tenants</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={s.action} onPress={() => openAddTenant(null)}>
+            <Text style={s.actionText}>👤  Add tenant</Text>
+          </TouchableOpacity>
         </View>
 
         <View style={s.sectionHead}>
-          <Text style={s.section}>Properties ({c.property_list.length})</Text>
-          <TouchableOpacity onPress={() => setAddProp(true)}><Text style={s.add}>+ Add property</Text></TouchableOpacity>
+          <Text style={s.section}>Buildings & tenants</Text>
+          <TouchableOpacity onPress={() => setAddProp(true)}><Text style={s.add}>+ Add building</Text></TouchableOpacity>
         </View>
-        {c.property_list.length === 0 && <Text style={s.empty}>No properties yet</Text>}
-        {c.property_list.map(p => (
-          <TouchableOpacity key={p.id} style={s.card} onPress={() => navigation.navigate('PropertyDetail', { property: p })}>
-            <Text style={s.name}>{p.name}</Text>
-            <Text style={s.sub}>{p.address || 'No address'} · {p.occupied}/{p.units} units occupied</Text>
-          </TouchableOpacity>
-        ))}
-
-        <View style={s.sectionHead}>
-          <Text style={s.section}>Tenants ({c.tenant_list.length})</Text>
-          <TouchableOpacity onPress={openAddTenant}><Text style={s.add}>+ Add tenant</Text></TouchableOpacity>
-        </View>
-        {c.tenant_list.length === 0 && <Text style={s.empty}>No tenants yet</Text>}
-        {c.tenant_list.map(t => (
-          <TouchableOpacity key={t.id} style={s.card} onPress={() => navigation.navigate('TenantDetail', { tenant: t })}>
-            <Text style={s.name}>{t.name}</Text>
-            <Text style={s.sub}>{t.property_name ? `${t.property_name} · Unit ${t.unit_number}${t.monthly_rent != null ? ` · $${Number(t.monthly_rent).toLocaleString()}/mo` : ''}` : 'Not assigned to a unit'}</Text>
-            {t.lease_status === 'pending_signature' && <Text style={[s.sub, { color: '#f59e0b' }]}>Waiting for signed lease</Text>}
-          </TouchableOpacity>
-        ))}
+        <BuildingList
+          buildings={c.property_list}
+          unassigned={c.unassigned_tenants || []}
+          onOpenBuilding={(p) => navigation.navigate('PropertyDetail', { property: p })}
+          onOpenTenant={(t) => navigation.navigate('TenantDetail', { tenant: t })}
+          onAddTenant={(p) => openAddTenant(p)}
+        />
       </ScrollView>
 
-      <FormModal visible={addProp} title={`Add property to ${c.name}`} submitLabel="Add property"
+      <FormModal visible={addProp} title={`Add building to ${c.name}`} submitLabel="Add building"
         fields={[
           { key: 'name', label: 'Name', required: true, placeholder: 'Maple Court' },
           { key: 'address', label: 'Address' },
@@ -87,32 +94,19 @@ export default function ClientDetailScreen({ navigation, route }) {
           await load(true);
         }} />
 
-      <FormModal visible={addTenant} title={`Add tenant to ${c.name}`} submitLabel="Add tenant"
-        fields={[
-          { key: 'name', label: 'Full name', required: true },
-          { key: 'email', label: 'Email', keyboard: 'email-address', required: true },
-          { key: 'password', label: 'Temporary password (12+ characters)', secure: true, required: true },
-          { key: 'unit_id', label: 'Property & unit', type: 'custom', render: (val, set) => (
-            vacant.length === 0
-              ? <Text style={{ color: '#f59e0b', fontSize: 13 }}>No vacant units. Add a property with units first.</Text>
-              : <View style={{ maxHeight: 170, borderWidth: 1, borderColor: '#2e3450', borderRadius: 10, overflow: 'hidden' }}>
-                  <ScrollView nestedScrollEnabled>
-                    {vacant.map(u => (
-                      <TouchableOpacity key={u.id} onPress={() => set(u.id)} style={{ padding: 11, backgroundColor: val === u.id ? '#1f3a6b' : '#1a1d27', borderBottomWidth: 1, borderBottomColor: '#13161f' }}>
-                        <Text style={{ color: '#e2e8f0', fontWeight: '600' }}>{val === u.id ? '✓ ' : ''}{u.label}</Text>
-                        <Text style={{ color: '#64748b', fontSize: 12 }}>{u.sub}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-          ) },
-        ]}
-        onClose={() => setAddTenant(false)}
+      <FormModal visible={!!addTenant} title={addTenant && addTenant.name ? `Add tenant to ${addTenant.name}` : `Add tenant to ${c.name}`} submitLabel="Add tenant"
+        initialValues={{ move_in: 'yes' }}
+        fields={tenantFields(vacant)}
+        onClose={() => setAddTenant(null)}
         onSubmit={async (v) => {
-          if ((v.password || '').length < 12) throw new Error('Password must be at least 12 characters');
-          if (!v.unit_id) throw new Error('Choose the property and unit this tenant lives in');
-          await tenantService.create({ client_id: id, name: v.name, email: v.email, password: v.password, unit_id: v.unit_id });
+          const t = await tenantService.create(tenantBody(v, { client_id: id }));
           await load(true);
+          if (t && t.lease_id) {
+            confirmAction('Signed lease needed', `${v.name} moves in once their signed lease is uploaded. Upload it now?`, async () => {
+              try { await pickAndUploadLease(t.lease_id); await load(true); }
+              catch (e) { Alert.alert('Could not upload', e.message); }
+            }, 'Upload lease');
+          }
         }} />
 
       <FormModal visible={edit} title="Edit client" submitLabel="Save" initialValues={{ name: c.name }}
@@ -135,7 +129,9 @@ const s = StyleSheet.create({
   back: { color: '#4f8ef7', fontSize: 15 }, title: { fontSize: 18, fontWeight: '700', color: '#e2e8f0', flex: 1, textAlign: 'center', marginHorizontal: 8 },
   card: { backgroundColor: '#13161f', borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: '#1e2130' },
   name: { fontSize: 15, fontWeight: '600', color: '#e2e8f0' }, sub: { fontSize: 12, color: '#64748b', marginTop: 3 },
+  actions: { flexDirection: 'row', gap: 10, marginBottom: 4 },
+  action: { flex: 1, backgroundColor: '#1e3a5f', borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
+  actionText: { color: '#93c5fd', fontWeight: '700', fontSize: 14 },
   sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 18, marginBottom: 10 },
   section: { fontSize: 15, fontWeight: '700', color: '#94a3b8' }, add: { color: '#4f8ef7', fontSize: 14, fontWeight: '600' },
-  empty: { color: '#475569', fontSize: 13, marginBottom: 10 },
 });

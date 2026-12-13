@@ -4,8 +4,9 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   ActivityIndicator, Alert, TextInput, Modal, Linking,
 } from 'react-native';
-import { portalService, payMethodService } from '../api/services';
+import { portalService, payMethodService, notificationService } from '../api/services';
 import ThemeToggle from '../components/ThemeToggle';
+import { tc } from '../theme';
 import { authService } from '../api/AuthService';
 import FormModal from '../components/FormModal';
 import { Chips } from '../components/Pickers';
@@ -14,6 +15,7 @@ const STATUS = {
   late:     { label: 'LATE',       color: '#f87171' },
   partial:  { label: 'PART PAID',  color: '#f59e0b' },
   due_soon: { label: 'DUE SOON',   color: '#f59e0b' },
+  due_at_signing: { label: 'DUE AT SIGNING', color: '#f59e0b' },
   upcoming: { label: 'UPCOMING',   color: '#4f8ef7' },
   paid:     { label: 'PAID',       color: '#34d399' },
 };
@@ -45,6 +47,14 @@ export default function TenantHomeScreen({ navigation }) {
   const [payments, setPayments] = useState([]);
   const [unpaid, setUnpaid] = useState([]);
   const [myRequests, setMyRequests] = useState([]);
+  const [notes, setNotes] = useState([]);
+  const openNote = async (n) => {
+    if (!n.is_read) {
+      try { await notificationService.markRead(n.id); } catch { /* still show it */ }
+      setNotes(list => list.map(x => (x.id === n.id ? { ...x, is_read: true } : x)));
+    }
+    Alert.alert(n.title, n.body);
+  };
   const [loading, setLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
   const [title, setTitle] = useState('');
@@ -75,12 +85,14 @@ export default function TenantHomeScreen({ navigation }) {
     const init = async () => {
       try {
         // Tenants use ONLY the /portal/* endpoints (admin endpoints return 403 for the tenant role)
-        const [me, unpaidRaw, pay, req] = await Promise.all([
+        const [me, unpaidRaw, pay, req, nts] = await Promise.all([
           portalService.getMe(),
           portalService.getInvoices(true).catch(() => []),
           portalService.getPayments().catch(() => []),
           portalService.getMaintenance().catch(() => []),
+          notificationService.getAll().catch(() => []),
         ]);
+        setNotes(asList(nts));
         const balance = asList(unpaidRaw).reduce((sum, i) => sum + Number(i.balance ?? i.total_due ?? i.amount_due ?? 0), 0);
         setUnpaid(asList(unpaidRaw));
         setProfile({ ...me, unit: me.lease?.unit, balance });
@@ -121,7 +133,7 @@ export default function TenantHomeScreen({ navigation }) {
     <>
       <FormModal
         visible={!!payFor}
-        title={payFor ? `Pay rent due ${payFor.due_date}` : ''}
+        title={payFor ? `Pay ${(payFor.description || 'rent').toLowerCase()}` : ''}
         submitLabel="Pay"
         initialValues={payFor ? { amount: String(payFor.balance), method: 'card' } : {}}
         fields={[
@@ -154,8 +166,24 @@ export default function TenantHomeScreen({ navigation }) {
           {/* Greeting */}
           <View style={styles.greetCard}>
             <Text style={styles.greetName}>Hi, {profile?.name?.split(' ')[0] || 'Resident'} 👋</Text>
-            <Text style={styles.greetUnit}>Unit {profile?.unit || '—'}</Text>
+            <Text style={styles.greetUnit}>Unit {profile?.unit || '—'}{profile?.lease?.status === 'pending_signature' ? ' · waiting for your signed lease' : ''}</Text>
           </View>
+
+          {/* Messages from the office (announcements, notices) */}
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionLabel}>Messages{notes.some(n => !n.is_read) ? ` · ${notes.filter(n => !n.is_read).length} new` : ''}</Text>
+            {notes.length > 3 ? (
+              <TouchableOpacity onPress={() => navigation.navigate('Notifications')}><Text style={{ color: tc('#4f8ef7'), fontSize: 13, fontWeight: '600' }}>See all</Text></TouchableOpacity>
+            ) : null}
+          </View>
+          {notes.length === 0 ? <Text style={styles.empty}>No messages</Text> : notes.slice(0, 3).map(n => (
+            <TouchableOpacity key={n.id} onPress={() => openNote(n)} activeOpacity={0.7}
+              style={{ backgroundColor: tc('#13161f'), borderRadius: 12, padding: 14, marginBottom: 8, borderWidth: 1, borderColor: n.is_read ? tc('#1e2130') : '#4f8ef7' }}>
+              <Text style={{ color: tc('#e2e8f0'), fontWeight: n.is_read ? '500' : '700', fontSize: 14 }} numberOfLines={1}>{n.is_read ? '' : '● '}{n.title}</Text>
+              <Text style={{ color: tc('#94a3b8'), fontSize: 13, marginTop: 4 }} numberOfLines={2}>{n.body}</Text>
+              <Text style={{ color: tc('#475569'), fontSize: 11, marginTop: 4 }}>{(n.created_at || '').slice(0, 10)}</Text>
+            </TouchableOpacity>
+          ))}
 
           {/* Balance */}
           <View style={[styles.balanceCard, { borderLeftColor: profile?.balance > 0 ? '#f87171' : '#34d399' }]}>
@@ -172,12 +200,12 @@ export default function TenantHomeScreen({ navigation }) {
             return (
               <View key={inv.id} style={[styles.balanceCard, { borderLeftColor: st.color, marginBottom: 10 }]}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={styles.balanceLabel}>Due {inv.due_date}</Text>
+                  <Text style={styles.balanceLabel}>{inv.description || 'Rent'} · {inv.status === 'due_at_signing' ? 'due when you sign' : `due ${inv.due_date}`}</Text>
                   <Text style={{ color: st.color, fontWeight: '700', fontSize: 12 }}>{st.label}{inv.status === 'late' ? ` · ${inv.days_late} day${inv.days_late === 1 ? '' : 's'}` : ''}</Text>
                 </View>
                 <Text style={[styles.balanceValue, { color: st.color }]}>{money(inv.balance)}</Text>
                 <Text style={styles.balanceLabel}>
-                  {money(inv.amount_due)} rent{inv.late_fees > 0 ? ` + ${money(inv.late_fees)} late fee` : ''}{inv.paid_so_far > 0 ? ` · ${money(inv.paid_so_far)} paid so far` : ''}
+                  {money(inv.amount_due)} {(inv.kind === 'deposit' ? 'deposit' : 'rent')}{inv.late_fees > 0 ? ` + ${money(inv.late_fees)} late fee` : ''}{inv.paid_so_far > 0 ? ` · ${money(inv.paid_so_far)} paid so far` : ''}
                 </Text>
                 <TouchableOpacity style={styles.newBtn} onPress={() => setPayFor(inv)}>
                   <Text style={styles.newBtnText}>Pay</Text>

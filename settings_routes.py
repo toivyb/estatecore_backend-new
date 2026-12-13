@@ -1,5 +1,6 @@
 """Settings screen API (super_admin only): email server, WhatsApp, and the Stripe connection status."""
 import os
+import re
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
@@ -15,13 +16,18 @@ settings_bp = Blueprint("settings", __name__)
 def _view(org_id):
     s = get_settings(org_id)
     mc = mail_config(org_id)
+    me = get_current_user()
     return {
+        "shared_with_clients": bool(me and me.role == "platform_admin"),
         "email": {"smtp_host": s.get("smtp_host"), "smtp_port": s.get("smtp_port") or 587, "smtp_user": s.get("smtp_user"),
                   "mail_from": s.get("mail_from"), "has_password": bool(s.get("smtp_password")),
                   "active_source": mc["source"] if mc else None},
         "whatsapp": {"provider": s.get("whatsapp_provider"), "twilio_sid": s.get("twilio_sid"),
                      "whatsapp_from": s.get("whatsapp_from"), "meta_phone_id": s.get("meta_phone_id"),
-                     "has_token": bool(s.get("whatsapp_token")), "configured": whatsapp_configured(org_id)},
+                     "wa_template": s.get("wa_template"), "wa_template_lang": s.get("wa_template_lang"),
+                     "twilio_content_sid": s.get("twilio_content_sid"),
+                     "has_token": bool(s.get("whatsapp_token")), "configured": whatsapp_configured(org_id),
+                     "own": bool(s.get("whatsapp_provider"))},
         "payments": {"platform_key_set": bool(os.environ.get("STRIPE_SECRET_KEY")),
                      "webhook_secret_set": bool(os.environ.get("STRIPE_WEBHOOK_SECRET")),
                      "connect_webhook_secret_set": bool(os.environ.get("STRIPE_CONNECT_WEBHOOK_SECRET")),
@@ -83,9 +89,17 @@ def put_whatsapp():
     need = {"twilio": ("twilio_sid", "whatsapp_from"), "meta": ("meta_phone_id",)}[provider]
     if any(not (d.get(k) or "").strip() for k in need):
         return jsonify({"error": "Fill in all the fields for that provider"}), 400
+    tpl = (d.get("wa_template") or "").strip()
+    if tpl and not re.fullmatch(r"[a-z0-9_]{1,512}", tpl):
+        return jsonify({"error": "Template name: lowercase letters, numbers and _ only, as it appears in Meta"}), 400
+    csid = (d.get("twilio_content_sid") or "").strip()
+    if csid and not re.fullmatch(r"HX[0-9a-fA-F]{32}", csid):
+        return jsonify({"error": "The Twilio Content SID starts with HX followed by 32 characters"}), 400
     save_settings(org, {"whatsapp_provider": provider, "twilio_sid": (d.get("twilio_sid") or "").strip(),
                         "whatsapp_from": (d.get("whatsapp_from") or "").strip(),
-                        "meta_phone_id": (d.get("meta_phone_id") or "").strip(), "whatsapp_token": d.get("token")})
+                        "meta_phone_id": (d.get("meta_phone_id") or "").strip(), "whatsapp_token": d.get("token"),
+                        "wa_template": tpl, "wa_template_lang": (d.get("wa_template_lang") or "").strip() or "en_US",
+                        "twilio_content_sid": csid})
     return jsonify(_view(org))
 
 

@@ -339,11 +339,15 @@ def create_announcement():
                         body=data.get("body"), meeting_at=meeting_at, location=data.get("location"),
                         created_by=user.id)
     db.session.add(a)
-    for m in HOAMember.query.filter_by(property_id=prop.id, is_active=True).all():
-        _notify(m.user_id, ("HOA meeting: " if kind == "meeting" else "HOA notice: ") + title,
-                (data.get("body") or "")[:200])
-    db.session.commit()
-    return jsonify(d_announcement(a)), 201
+    people = [u for u in (User.query.get(m.user_id) for m in HOAMember.query.filter_by(property_id=prop.id, is_active=True).all()) if u]
+    head = (("HOA meeting: " if kind == "meeting" else "HOA notice: ") + title)[:255]
+    text = (data.get("body") or "")
+    if meeting_at:
+        text = f"When: {meeting_at:%a %d %b %Y, %H:%M}" + (f"\nWhere: {data.get('location')}" if data.get("location") else "") + ("\n\n" + text if text else "")
+    from messaging import deliver, summary_line
+    out = deliver(people, head, text or title, kind="hoa")       # in the app, plus email/WhatsApp when set up
+    return jsonify({**d_announcement(a), "msg": summary_line(len(people), out).replace("tenant", "member"),
+                    "delivery": out}), 201
 
 
 @hoa_bp.route("/announcements/<int:aid>", methods=["DELETE"])

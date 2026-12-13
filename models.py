@@ -173,6 +173,10 @@ class RentInvoice(db.Model):
     # Multi-tenancy: denormalised from property for fast scoped queries
     org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # 'rent' (monthly), 'first_month' / 'deposit' (move-in charges due at signing) or 'other'. NULL = rent (older rows).
+    kind = db.Column(db.String(20), nullable=True)
+    description = db.Column(db.String(120), nullable=True)
+    lease_id = db.Column(db.Integer, nullable=True, index=True)
 
     tenant = db.relationship("User", backref="rent_invoices")
 

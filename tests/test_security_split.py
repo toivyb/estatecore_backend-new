@@ -35,7 +35,7 @@ def test_broadcast_is_scoped(client, world, auth):
                                       "property_ids": [p2]}, headers=auth.ownerA).get_json()["id"]
     lim = login(client, "lim@t.com")
     r = client.post("/messages/broadcast", json={"title": "x", "body": "y"}, headers=lim)
-    assert r.status_code == 201 and r.get_json()["msg"].startswith("Broadcast sent to 0")
+    assert r.status_code == 201 and r.get_json()["recipients"] == 0 and r.get_json()["msg"].startswith("Nobody received it")
     assert client.post("/messages/broadcast", json={"title": "x", "body": "y", "property_id": world["A"]["prop"]}, headers=lim).status_code == 404
     assert client.get("/messages", headers=lim).get_json() == [m for m in client.get("/messages", headers=lim).get_json() if m]
 

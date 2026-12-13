@@ -42,7 +42,8 @@ def _get_tenant():
 @jwt_required()
 def me():
     tenant = _get_tenant()
-    lease  = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
+    lease  = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first() \
+        or Lease.query.filter_by(tenant_id=tenant.id, status="pending_signature").first()   # reserved, not signed yet
     prop   = Property.query.get(lease.property_id) if lease else None
 
     unpaid_count = RentInvoice.query.filter_by(tenant_id=tenant.id, is_paid=False).count()
@@ -69,6 +70,7 @@ def me():
             "start_date":   lease.start_date.isoformat(),
             "end_date":     lease.end_date.isoformat() if lease.end_date else None,
             "is_active":    lease.is_active,
+            "status":       lease.status or ("active" if lease.is_active else "ended"),
         } if lease else None,
         "unpaid_invoices":   unpaid_count,
         "open_requests":     open_requests,

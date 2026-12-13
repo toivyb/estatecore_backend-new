@@ -290,6 +290,7 @@ def create_tenant():
         email  = email,
         role   = "tenant",
         plate  = data.get("plate", "").strip() or None,
+        phone  = (data.get("phone") or "").strip()[:40] or None,
         org_id = acting_org(user, data),
     )
     tenant.set_password(password)
@@ -335,8 +336,11 @@ def update_tenant(tid):
         if conflict:
             return jsonify({"error": "Email already in use"}), 409
         tenant.email = new_email
+    if "phone" in data:
+        tenant.phone = (data["phone"] or "").strip()[:40] or None
     if "password" in data and data["password"]:
         tenant.set_password(data["password"])
+        tenant.token_version = (tenant.token_version or 0) + 1      # a new password signs the tenant out everywhere
 
     db.session.commit()
     return jsonify(_tenant_dict(tenant))
@@ -393,6 +397,7 @@ def _tenant_dict(t):
         "name":       t.name,
         "email":      t.email,
         "plate":      t.plate,
+        "phone":      t.phone,
         "role":       t.role,
         **__import__("rent_status").tenant_rent_summary(t.id),
         "org_id":     t.org_id,
@@ -427,27 +432,50 @@ def tenant_record_payment(tid):
     if method not in ("cash", "bank_transfer", "cheque", "check"):
         return jsonify({"error": "method must be cash, bank_transfer or cheque"}), 400
 
+    from payments.stripe_routes import remaining_due
     q = org_scope(RentInvoice.query, RentInvoice, user).filter_by(tenant_id=tid, is_paid=False)
-    invoice = q.filter_by(id=data["invoice_id"]).first() if data.get("invoice_id") else q.order_by(RentInvoice.due_date.asc()).first()
-    if not invoice and data.get("invoice_id"):
-        return jsonify({"error": "That invoice was not found or is already paid"}), 404
-    if not invoice:
-        # Nothing is billed yet (e.g. the lease is still waiting for its signature). Take the money anyway:
-        # open an invoice on the tenant's lease for it, so it shows in their balance and the reports.
+    if data.get("invoice_id"):
+        invoice = q.filter_by(id=data["invoice_id"]).first()
+        if not invoice:
+            return jsonify({"error": "That invoice was not found or is already paid"}), 404
+        record, total = apply_offline_payment(invoice, amount, method)
+        return jsonify({"message": "Payment recorded", "payment_id": record.id, "invoice_id": invoice.id,
+                        "invoice_paid": invoice.is_paid, "total_paid": round(total, 2),
+                        "applied": [{"invoice_id": invoice.id, "description": invoice.description or "Rent", "amount": amount}],
+                        "remaining": round(max(float(invoice.amount_due) - total, 0), 2)}), 201
+
+    # No bill chosen: pay the open bills oldest first (e.g. deposit, then first month's rent), each up to what is owed.
+    applied, left, last = [], amount, None
+    for inv in q.order_by(RentInvoice.due_date.asc(), RentInvoice.id.asc()).all():
+        if left <= 0.004:
+            break
+        part = round(min(remaining_due(inv), left), 2)
+        if part <= 0:
+            continue
+        last, _ = apply_offline_payment(inv, part, method)
+        applied.append({"invoice_id": inv.id, "description": inv.description or "Rent", "amount": part})
+        left = round(left - part, 2)
+    if left > 0.004:
+        # Nothing (more) is billed, e.g. the lease is still waiting for its signature or the tenant paid ahead.
+        # Take the money anyway on its own line, so it shows in their history and the reports.
         from models import Lease
         lease = (Lease.query.filter(Lease.tenant_id == tid, Lease.status.in_(["active", "pending_signature"]))
                  .order_by(Lease.id.desc()).first())
-        if not lease:
+        if not lease and not applied:
             return jsonify({"error": "This tenant has no lease yet. Assign them to a unit first, then record the payment."}), 400
-        invoice = RentInvoice(tenant_id=tid, property_id=lease.property_id, amount_due=amount,
-                              due_date=date.today(), org_id=lease.org_id or tenant_row.org_id)
-        db.session.add(invoice)
+        prop_id = lease.property_id if lease else RentInvoice.query.get(applied[-1]["invoice_id"]).property_id
+        extra = RentInvoice(tenant_id=tid, property_id=prop_id, amount_due=left, due_date=date.today(),
+                            org_id=(lease.org_id if lease else None) or tenant_row.org_id, kind="other",
+                            description="Paid in advance" if applied else "Payment received", lease_id=lease.id if lease else None)
+        db.session.add(extra)
         db.session.flush()
-
-    record, total = apply_offline_payment(invoice, amount, method)
-    return jsonify({"message": "Payment recorded", "payment_id": record.id, "invoice_id": invoice.id,
-                    "invoice_paid": invoice.is_paid, "total_paid": round(total, 2),
-                    "remaining": round(max(float(invoice.amount_due) - total, 0), 2)}), 201
+        last, _ = apply_offline_payment(extra, left, method)
+        applied.append({"invoice_id": extra.id, "description": extra.description, "amount": left})
+    still = round(sum(remaining_due(i) for i in q.all()), 2)
+    first = RentInvoice.query.get(applied[0]["invoice_id"])
+    return jsonify({"message": "Payment recorded", "payment_id": last.id, "invoice_id": applied[0]["invoice_id"],
+                    "invoice_paid": bool(first and first.is_paid),
+                    "applied": applied, "still_owed": still, "remaining": still}), 201
 
 
 @mgmt_bp.route("/tenants/<int:tid>/payments", methods=["GET"])

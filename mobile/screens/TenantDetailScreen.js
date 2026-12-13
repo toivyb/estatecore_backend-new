@@ -13,6 +13,7 @@ export default function TenantDetailScreen({ route, navigation }) {
   const { tenant: initial } = route.params;
   const [tenant, setTenant] = useState(initial);
   const [payments, setPayments] = useState([]);
+  const [bills, setBills] = useState([]);
   const [method, setMethod] = useState('cash');
   const [loading, setLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
@@ -25,10 +26,12 @@ export default function TenantDetailScreen({ route, navigation }) {
     Promise.all([
       tenantService.getById(initial.id),
       tenantService.getPayments(initial.id),
+      tenantService.getBills(initial.id).catch(() => []),
     ])
-      .then(([t, p]) => {
+      .then(([t, p, b]) => {
         setTenant(t);
         setPayments(Array.isArray(p) ? p : p.payments || []);
+        setBills(Array.isArray(b) ? b : []);
       })
       .catch(err => Alert.alert('Error', err.message))
       .finally(() => setLoading(false));
@@ -39,12 +42,15 @@ export default function TenantDetailScreen({ route, navigation }) {
     if (!amt || amt <= 0) return Alert.alert('Invalid amount');
     setRecording(true);
     try {
-      await tenantService.recordPayment(tenant.id, { amount: amt, method });
-      Alert.alert('✓ Payment recorded');
+      const r = await tenantService.recordPayment(tenant.id, { amount: amt, method });
+      const lines = (r.applied || []).map(a => `${a.description}: $${Number(a.amount).toLocaleString()}`).join('\n');
+      Alert.alert('✓ Payment recorded', `${lines}${r.still_owed > 0 ? `\n\nStill owed: $${Number(r.still_owed).toLocaleString()}` : '\n\nNothing more is owed.'}`);
       setModalVisible(false);
       setAmount('');
-      const p = await tenantService.getPayments(tenant.id);
+      const [p, b, t] = await Promise.all([tenantService.getPayments(tenant.id), tenantService.getBills(tenant.id).catch(() => []), tenantService.getById(tenant.id)]);
       setPayments(Array.isArray(p) ? p : p.payments || []);
+      setBills(Array.isArray(b) ? b : []);
+      setTenant(t);
     } catch (err) {
       Alert.alert('Error', err.message);
     } finally {
@@ -58,6 +64,8 @@ export default function TenantDetailScreen({ route, navigation }) {
       <Text style={styles.rowValue}>{value ?? '—'}</Text>
     </View>
   );
+
+  const owed = Math.round(bills.reduce((sum, b) => sum + Number(b.balance || 0), 0) * 100) / 100;
 
   if (loading) return <ActivityIndicator color="#4f8ef7" style={{ flex: 1, backgroundColor: tc('#0f1117') }} size="large" />;
 
@@ -77,26 +85,44 @@ export default function TenantDetailScreen({ route, navigation }) {
           <Row label="Lease Start" value={tenant.active_lease?.start_date} />
           <Row label="Lease End" value={tenant.active_lease?.end_date || (tenant.active_lease ? 'Month-to-month' : null)} />
           <Row label="Rent/mo" value={tenant.monthly_rent != null ? `$${Number(tenant.monthly_rent).toLocaleString()}` : null} />
-          <Row label="Rent status" value={tenant.rent_status === 'late' ? `LATE ${tenant.days_late} day(s), $${Number(tenant.overdue_balance).toLocaleString()} overdue` : tenant.rent_status === 'partial' ? 'Part paid' : tenant.rent_status === 'due_soon' ? 'Due soon' : 'Up to date'} />
+          <Row label="Rent status" value={tenant.rent_status === 'late' ? `LATE ${tenant.days_late} day(s), $${Number(tenant.overdue_balance).toLocaleString()} overdue` : tenant.rent_status === 'partial' ? 'Part paid' : tenant.rent_status === 'due_at_signing' ? 'Due at signing' : tenant.rent_status === 'due_soon' ? 'Due soon' : 'Up to date'} />
+          {tenant.lease_status === 'awaiting_signature' ? <Row label="Lease" value="Waiting for the signed lease" /> : null}
           <Row label="Balance" value={tenant.balance != null ? `$${Number(tenant.balance).toLocaleString()}` : null} />
+        </View>
+
+        {/* What the tenant owes right now */}
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Charges</Text>
+            <TouchableOpacity style={styles.addBtn} onPress={() => { setAmount(owed > 0 ? String(owed) : ''); setModalVisible(true); }}>
+              <Text style={styles.addBtnText}>+ Record payment</Text>
+            </TouchableOpacity>
+          </View>
+          {bills.length === 0 ? <Text style={styles.empty}>Nothing owed</Text> : bills.map(b => (
+            <View key={b.id} style={styles.payRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: tc('#e2e8f0'), fontSize: 14, fontWeight: '600' }}>{b.description || 'Rent'}</Text>
+                <Text style={styles.payDate}>{b.status === 'due_at_signing' ? 'Due at signing' : b.status === 'late' ? `Late ${b.days_late} day(s) · was due ${b.due_date}` : `Due ${b.due_date}`}{b.paid_so_far > 0 ? ` · $${Number(b.paid_so_far).toLocaleString()} paid` : ''}</Text>
+              </View>
+              <Text style={[styles.payAmount, { color: b.status === 'late' ? '#f87171' : '#f59e0b' }]}>${Number(b.balance).toLocaleString()}</Text>
+            </View>
+          ))}
+          {bills.length > 1 ? <Text style={[styles.payDate, { marginTop: 6 }]}>Total owed: ${owed.toLocaleString()}</Text> : null}
         </View>
 
         {/* Payment history */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Payment History</Text>
-            <TouchableOpacity style={styles.addBtn} onPress={() => setModalVisible(true)}>
-              <Text style={styles.addBtnText}>+ Record</Text>
-            </TouchableOpacity>
           </View>
           {payments.length === 0 ? (
             <Text style={styles.empty}>No payments yet</Text>
           ) : (
             payments.slice(0, 10).map((p, i) => (
               <View key={i} style={styles.payRow}>
-                <Text style={styles.payDate}>{p.date || p.created_at?.slice(0, 10)}</Text>
+                <Text style={styles.payDate}>{(p.payment_date || p.date || p.created_at || '').slice(0, 10)}{p.method ? ` · ${String(p.method).replace('_', ' ')}` : ''}</Text>
                 <Text style={[styles.payAmount, { color: '#34d399' }]}>
-                  ${Number(p.amount).toLocaleString()}
+                  ${Number(p.amount_paid ?? p.amount ?? 0).toLocaleString()}
                 </Text>
               </View>
             ))
@@ -116,16 +142,17 @@ export default function TenantDetailScreen({ route, navigation }) {
       <FormModal
         visible={editing}
         title="Edit tenant"
-        initialValues={{ name: tenant.name || '', email: tenant.email || '', plate: tenant.plate || '' }}
+        initialValues={{ name: tenant.name || '', email: tenant.email || '', plate: tenant.plate || '', phone: tenant.phone || '' }}
         fields={[
           { key: 'name', label: 'Name', required: true },
           { key: 'email', label: 'Email', keyboard: 'email-address', required: true },
+          { key: 'phone', label: 'Mobile (for WhatsApp messages)', keyboard: 'phone-pad', placeholder: 'with country code, e.g. +1 555 123 4567' },
           { key: 'plate', label: 'License plate (opens the gate automatically)', placeholder: 'e.g. ABC1234' },
           { key: 'password', label: 'New password (leave blank to keep)', secure: true },
         ]}
         onClose={() => setEditing(false)}
         onSubmit={async (v) => {
-          const body = { name: v.name, email: v.email, plate: v.plate || '' };
+          const body = { name: v.name, email: v.email, plate: v.plate || '', phone: v.phone || '' };
           if (v.password) body.password = v.password;
           await tenantService.update(tenant.id, body);
           setTenant(await tenantService.getById(tenant.id));
@@ -138,6 +165,7 @@ export default function TenantDetailScreen({ route, navigation }) {
         <View style={styles.overlay}>
           <View style={styles.modal}>
             <Text style={styles.modalTitle}>Record Payment</Text>
+            <Text style={{ color: tc('#94a3b8'), fontSize: 13, marginTop: -10, marginBottom: 12 }}>{owed > 0 ? `Owed now: $${owed.toLocaleString()}. It is applied to the oldest charges first.` : 'Nothing is billed yet; the payment is still recorded.'}</Text>
             <View style={{ flexDirection: 'row', marginBottom: 10 }}>
               {[['cash', 'Cash'], ['bank_transfer', 'Bank transfer'], ['cheque', 'Cheque']].map(([k, l]) => (
                 <TouchableOpacity key={k} onPress={() => setMethod(k)} style={{ paddingVertical: 8, paddingHorizontal: 12, marginRight: 8, borderRadius: 16, backgroundColor: method === k ? '#4f8ef7' : '#1a1d27', borderWidth: 1, borderColor: '#2e3450' }}>

@@ -58,17 +58,20 @@ def _metrics_for_user(user):
 
         total_properties = prop_q.count()
 
-        # Occupancy = properties that have at least one active lease
-        if prop_ids is None:
-            leased_prop_ids = db.session.query(Lease.property_id).filter(Lease.is_active == True).distinct()
-        elif prop_ids:
-            leased_prop_ids = db.session.query(Lease.property_id).filter(
-                Lease.is_active == True, Lease.property_id.in_(prop_ids)
-            ).distinct()
+        # Occupancy = rented units / all units (a unit counts once however many leases it has had)
+        from models import Unit
+        scoped_props = prop_q.all()
+        sp_ids = [p.id for p in scoped_props]
+        if sp_ids:
+            unit_rows = Unit.query.filter(Unit.property_id.in_(sp_ids)).count()
+            with_units = {pid for (pid,) in db.session.query(Unit.property_id).filter(Unit.property_id.in_(sp_ids)).distinct()}
+            # buildings set up before units existed count their declared number of units
+            total_units = unit_rows + sum((p.units or 0) for p in scoped_props if p.id not in with_units)
+            occupied = db.session.query(Lease.property_id, Lease.unit_number).filter(
+                Lease.is_active == True, Lease.property_id.in_(sp_ids)).distinct().count()       # noqa: E712
         else:
-            leased_prop_ids = []
-        occupied = db.session.query(leased_prop_ids.subquery()).count() if prop_ids is None or prop_ids else 0
-        occupancy_rate = round(occupied / total_properties * 100, 1) if total_properties else 0
+            total_units = occupied = 0
+        occupancy_rate = round(min(occupied / total_units, 1) * 100, 1) if total_units else 0
 
         # --- Tenants (users with role='tenant' in org) ---
         if user.role == "platform_admin":
@@ -115,6 +118,8 @@ def _metrics_for_user(user):
             "total_properties": total_properties,
             "total_tenants":    total_tenants,
             "occupancy_rate":   occupancy_rate,
+            "total_units":      total_units,
+            "occupied_units":   occupied,
             "open_maintenance": open_maintenance,
             "rent_collected":   float(rent_collected),
             "rent_outstanding": float(rent_outstanding),

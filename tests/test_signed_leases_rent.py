@@ -21,7 +21,7 @@ def test_tenant_cannot_move_in_without_a_signed_lease(client, world, auth, app):
     # not active => no billing, no gate access
     assert M.Lease.query.get(lid).is_active is False
     client.post("/invoices/generate", json={}, headers=h)
-    assert M.RentInvoice.query.filter_by(tenant_id=t["id"]).count() == 0
+    assert M.RentInvoice.query.filter_by(tenant_id=t["id"], kind="rent").count() == 0
     # can't force it active, can't hand the unit to someone else
     assert client.patch(f"/leases/{lid}", json={"is_active": True}, headers=h).get_json()["code"] == "SIGNED_LEASE_REQUIRED"
     other = client.post("/tenants", json={"name": "Kim", "email": "kim@t.com", "password": "Passw0rd!long"}, headers=h).get_json()
@@ -33,7 +33,7 @@ def test_tenant_cannot_move_in_without_a_signed_lease(client, world, auth, app):
     assert out["status"] == "active" and out["signed"] is True
     assert client.get(f"/properties/{pid}/units", headers=h).get_json()[0]["occupied"] is True
     client.post("/invoices/generate", json={}, headers=h)
-    assert M.RentInvoice.query.filter_by(tenant_id=t["id"]).count() == 1
+    assert M.RentInvoice.query.filter_by(tenant_id=t["id"], kind="rent").count() == 1
     doc = client.get(f"/leases/{lid}/document", headers=h).get_json()
     assert doc["url"] and "?t=" in doc["url"]
     assert client.get(doc["url"].replace("http://localhost", "")).status_code == 200          # signed link serves the file

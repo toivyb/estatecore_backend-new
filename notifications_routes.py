@@ -107,10 +107,21 @@ def broadcast():
         return jsonify({"error": "title and body required"}), 400
 
     # Recipients are limited to tenants this sender may see: their organisation and, for a manager limited to
-    # certain properties, only tenants living in those properties.
+    # certain properties, only tenants living in those properties. The platform operator picks a client.
     from decorators import org_scope, visible_property_ids
-    from models import Lease
+    from models import Lease, Organization
     q = org_scope(User.query.filter_by(role="tenant"), User, sender)
+    client_id = data.get("client_id")
+    if client_id not in (None, ""):
+        if sender.role != "platform_admin":
+            return jsonify({"error": "Only the platform admin can pick a client"}), 403
+        try:
+            client_id = int(client_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "client_id must be a number"}), 400
+        if not Organization.query.get(client_id):
+            return jsonify({"error": "Client not found"}), 404
+        q = q.filter(User.org_id == client_id)
     if prop_id:
         try:
             prop_id = int(prop_id)
@@ -121,25 +132,13 @@ def broadcast():
         in_prop = db.session.query(Lease.tenant_id).filter(Lease.property_id == prop_id,
                                                            Lease.status.in_(["active", "pending_signature"]))
         q = q.filter(User.id.in_(in_prop))
-    elif sender.role in ("property_manager", "property_admin") and getattr(sender, "all_properties", True) is False:
-        pass            # org_scope already limited a restricted manager to their properties' tenants
+    q = q.filter(User.is_active.isnot(False))
 
     tenants = q.all()
 
+    from messaging import deliver, summary_line
     now = datetime.utcnow()
-    notifs = []
-    for t in tenants:
-        notifs.append(Notification(
-            user_id=t.id,
-            title=title,
-            body=body,
-            type=mtype,
-            is_read=False,
-            created_at=now,
-        ))
-    db.session.bulk_save_objects(notifs)
-
-    # Log the broadcast
+    # Log the broadcast (saved together with the in-app copies, before email/WhatsApp go out)
     bm = BroadcastMessage(
         sender_id=sender.id,
         title=title,
@@ -150,13 +149,18 @@ def broadcast():
         sent_at=now,
     )
     db.session.add(bm)
+    out = deliver(tenants, title, body, kind=mtype, sender_name=None,
+                  email=data.get("email", True) is not False, whatsapp=data.get("whatsapp", True) is not False)
     from audit import audit
-    audit(sender, "broadcast.send", "broadcast", None, recipients=len(tenants), property_id=prop_id)
+    audit(sender, "broadcast.send", "broadcast", None, recipients=len(tenants), property_id=prop_id,
+          client_id=client_id, emailed=out["email"], whatsapp=out["whatsapp"])
     db.session.commit()
 
     return jsonify({
-        "msg": f"Broadcast sent to {len(tenants)} tenant(s)",
+        "msg": summary_line(len(tenants), out),
         "broadcast_id": bm.id,
+        "recipients": len(tenants),
+        "delivery": out,
     }), 201
 
 

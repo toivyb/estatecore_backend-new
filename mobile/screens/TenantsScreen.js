@@ -8,6 +8,7 @@ import { tenantService, propertyService, unitService } from '../api/services';
 import { confirmAction } from '../utils/confirm';
 import { pickAndUploadLease } from '../utils/uploadLease';
 import FormModal from '../components/FormModal';
+import { tenantFields, tenantBody } from '../components/tenantForm';
 
 export default function TenantsScreen({ navigation }) {
   const [tenants, setTenants] = useState([]);
@@ -118,32 +119,11 @@ export default function TenantsScreen({ navigation }) {
         visible={adding}
         title="Add tenant"
         submitLabel="Add tenant"
-        fields={[
-          { key: 'name', label: 'Full name', required: true },
-          { key: 'email', label: 'Email', keyboard: 'email-address', required: true },
-          { key: 'password', label: 'Temporary password (12+ characters)', secure: true, required: true },
-          { key: 'plate', label: 'License plate (for the gate)', placeholder: 'optional' },
-          { key: 'unit_id', label: 'Property & unit *', type: 'custom', render: (val, set) => (
-            vacant.length === 0
-              ? <Text style={{ color: '#f59e0b', fontSize: 13 }}>No vacant units. Add a property with units first.</Text>
-              : <View style={{ maxHeight: 170, borderWidth: 1, borderColor: '#2e3450', borderRadius: 10, overflow: 'hidden' }}>
-                  <ScrollView nestedScrollEnabled>
-                    {vacant.map(u => (
-                      <TouchableOpacity key={u.id} onPress={() => set(u.id)}
-                        style={{ padding: 11, backgroundColor: val === u.id ? '#1f3a6b' : '#1a1d27', borderBottomWidth: 1, borderBottomColor: '#13161f' }}>
-                        <Text style={{ color: '#e2e8f0', fontWeight: '600' }}>{val === u.id ? '✓ ' : ''}{u.label}</Text>
-                        <Text style={{ color: '#64748b', fontSize: 12 }}>{u.sub}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                </View>
-          ) },
-        ]}
+        initialValues={{ move_in: 'yes' }}
+        fields={tenantFields(vacant)}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
-          if ((v.password || '').length < 12) throw new Error('Password must be at least 12 characters');
-          if (!v.unit_id) throw new Error('Choose the property and unit this tenant lives in');
-          const t = await tenantService.create({ name: v.name, email: v.email, password: v.password, plate: v.plate || '', unit_id: v.unit_id });
+          const t = await tenantService.create(tenantBody(v));
           await load(true);
           if (t && t.lease_id) {
             confirmAction('Signed lease needed', `${v.name} moves in once their signed lease is uploaded. Upload it now?`, async () => {

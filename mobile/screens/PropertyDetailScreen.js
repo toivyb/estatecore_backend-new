@@ -6,7 +6,7 @@ import {
 import { propertyService, unitService, tenantService } from '../api/services';
 import FormModal from '../components/FormModal';
 import ChoiceModal from '../components/ChoiceModal';
-import { confirmAction } from '../utils/confirm';
+import { confirmAction, askYesNo } from '../utils/confirm';
 import { pickAndUploadLease } from '../utils/uploadLease';
 
 export default function PropertyDetailScreen({ route, navigation }) {
@@ -191,7 +191,8 @@ export default function PropertyDetailScreen({ route, navigation }) {
         onPick={async (it) => {
           const u = assignTo; setAssignTo(null);
           try {
-            const r = await unitService.assign(u.id, { tenant_id: parseInt(it.key, 10) });
+            const charge = await askYesNo('Move-in charges', `Bill a security deposit and the first month's rent ($${Number(u.monthly_rent).toLocaleString()} each), due at signing? Choose No for a tenant who already lives there or has paid.`, 'Yes, bill them', 'No');
+            const r = await unitService.assign(u.id, { tenant_id: parseInt(it.key, 10), move_in_charges: charge });
             await reloadUnits();
             confirmAction('Unit reserved', 'The tenant moves in once their signed lease is uploaded. Upload it now?', () => uploadFor(r), 'Upload lease');
           }
