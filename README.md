@@ -42,7 +42,20 @@ Tests: `pip install pytest && python -m pytest tests -q`
 ## Production configuration (required env vars)
 
 `FLASK_ENV=production`, `SECRET_KEY`, `JWT_SECRET_KEY` (same value for any sub-service that validates tokens),
-`DATABASE_URL`, `CORS_ORIGINS`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+`DATABASE_URL`, `CORS_ORIGINS`.
+
+Payments (Stripe Connect — rent settles to each landlord's own Stripe account, never to yours):
+`STRIPE_SECRET_KEY`, `STRIPE_CONNECT_WEBHOOK_SECRET` (endpoint `/payments/connect/webhook`, "Events on Connected accounts"),
+`STRIPE_WEBHOOK_SECRET` (platform endpoint `/payments/webhook`; it never marks rent paid), optional `PLATFORM_FEE_PERCENT`.
+A landlord must finish `POST /payments/connect/onboard` before tenants can pay by card; until `charges_enabled` the checkout returns 409.
+
+LPR gate/plate endpoints: `LPR_API_KEY` is **required** and sent as the `X-LPR-Key` header; with no key set the endpoints refuse every request
+(`LPR_ALLOW_INSECURE=1` opens them only when `FLASK_ENV=development`).
+
+Sessions: access tokens last `ACCESS_TOKEN_MINUTES` (default 30); the app renews them with a rotating refresh token valid `REFRESH_TOKEN_DAYS` (default 30);
+`/auth/logout` revokes both. Uploaded photos are only reachable through signed links that expire after `UPLOAD_URL_TTL` seconds (default 900).
+
+Mobile: set `EXPO_PUBLIC_API_URL` (see `mobile/.env.example`) before `expo start`/build — there is no default URL.
 Recommended: `REDIS_URL` (shared rate limits), `UPLOAD_FOLDER` + `UPLOAD_BASE_URL` (persistent storage for photos),
 `ML_MODEL_DIR` (persistent volume for trained models), `CAMERA_TZ` (default `America/New_York`),
 `SENTRY_DSN`. The app refuses to start in production without the secrets above.

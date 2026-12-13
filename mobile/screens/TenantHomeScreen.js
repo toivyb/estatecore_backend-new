@@ -4,7 +4,7 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   ActivityIndicator, Alert, TextInput, Modal,
 } from 'react-native';
-import { tenantService, maintenanceService } from '../api/services';
+import { portalService } from '../api/services';
 import { authService } from '../api/AuthService';
 
 export default function TenantHomeScreen({ navigation }) {
@@ -17,20 +17,24 @@ export default function TenantHomeScreen({ navigation }) {
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const asList = (x) => (Array.isArray(x) ? x : x?.items || []);
+
+  const loadRequests = async () => setMyRequests(asList(await portalService.getMaintenance()));
+
   useEffect(() => {
     const init = async () => {
       try {
-        const user = await authService.getUser();
-        if (user?.id) {
-          const [tenant, pay, req] = await Promise.all([
-            tenantService.getById(user.id).catch(() => null),
-            tenantService.getPayments(user.id).catch(() => []),
-            maintenanceService.getAll().catch(() => []),
-          ]);
-          setProfile(tenant || user);
-          setPayments(Array.isArray(pay) ? pay : pay?.payments || []);
-          setMyRequests(Array.isArray(req) ? req : req?.requests || []);
-        }
+        // Tenants use ONLY the /portal/* endpoints (admin endpoints return 403 for the tenant role)
+        const [me, unpaid, pay, req] = await Promise.all([
+          portalService.getMe(),
+          portalService.getInvoices(true).catch(() => []),
+          portalService.getPayments().catch(() => []),
+          portalService.getMaintenance().catch(() => []),
+        ]);
+        const balance = asList(unpaid).reduce((sum, i) => sum + Number(i.total_due ?? i.amount_due ?? 0), 0);
+        setProfile({ ...me, unit: me.lease?.unit, balance });
+        setPayments(asList(pay));
+        setMyRequests(asList(req));
       } catch (err) {
         Alert.alert('Error', err.message);
       } finally {
@@ -44,13 +48,12 @@ export default function TenantHomeScreen({ navigation }) {
     if (!description.trim()) return Alert.alert('Enter a description');
     setSubmitting(true);
     try {
-      await maintenanceService.create({ title: title || 'Maintenance Request', description, priority: 'medium' });
+      await portalService.submitMaintenance({ title: title.trim() || 'Maintenance Request', description: description.trim() });
       Alert.alert('✓ Request submitted');
       setModalVisible(false);
       setTitle('');
       setDescription('');
-      const req = await maintenanceService.getAll();
-      setMyRequests(Array.isArray(req) ? req : req?.requests || []);
+      await loadRequests();
     } catch (err) {
       Alert.alert('Error', err.message);
     } finally {
@@ -95,8 +98,8 @@ export default function TenantHomeScreen({ navigation }) {
           ) : (
             payments.slice(0, 5).map((p, i) => (
               <View key={i} style={styles.payRow}>
-                <Text style={styles.payDate}>{p.date || p.created_at?.slice(0, 10)}</Text>
-                <Text style={styles.payAmount}>${Number(p.amount).toLocaleString()}</Text>
+                <Text style={styles.payDate}>{(p.payment_date || p.date || p.created_at || '').slice(0, 10)}</Text>
+                <Text style={styles.payAmount}>${Number(p.amount_paid ?? p.amount ?? 0).toLocaleString()}</Text>
               </View>
             ))
           )}

@@ -11,8 +11,34 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "${{ matrix.python }}", cache: pip }
+      - uses: actions/setup-node@v4          # tests/test_mobile_contract.py runs the mobile service layer in Node
+        with: { node-version: 20 }
       - run: pip install -r requirements.txt pytest
       - run: python -m pytest tests -q
+  migrations-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: ci, POSTGRES_HOST_AUTH_METHOD: trust }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      FLASK_ENV: development
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - name: Create scratch databases
+        run: |
+          psql -h localhost -U postgres -c "create database fresh"
+          psql -h localhost -U postgres -c "create database legacy"
+      - name: Fresh install builds the full schema
+        run: DATABASE_URL=postgresql://postgres@localhost:5432/fresh python scripts/check_migrations_pg.py fresh
+      - name: Legacy database upgrades cleanly
+        run: DATABASE_URL=postgresql://postgres@localhost:5432/legacy python scripts/check_migrations_pg.py legacy
   mobile-syntax:
     runs-on: ubuntu-latest
     steps:

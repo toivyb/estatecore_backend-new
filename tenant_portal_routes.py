@@ -19,6 +19,7 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 
 from extensions import db
 from uploads import signed_url, is_internal
+from management_routes import _status_slug
 from models import (
     User, Lease, RentInvoice, PaymentRecord, MaintenanceRequest,
     Notification, LateFeeCharge, Property
@@ -255,7 +256,8 @@ def list_maintenance():
         "id":          r.id,
         "title":       r.title,
         "description": r.description,
-        "status":      r.status,
+        "status":      _status_slug(r.status),   # 'open' | 'in_progress' | 'resolved'
+        "status_raw":  r.status,
         "photo_url":   signed_url(r.photo_url),
         "created_at":  r.created_at.isoformat(),
     } for r in reqs])
@@ -277,13 +279,13 @@ def submit_maintenance():
     if not title:
         return jsonify({"error": "title required"}), 400
 
-    # If no property supplied, try to get it from active lease
-    if not prop_id:
-        lease = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
-        prop_id = lease.property_id if lease else None
-
-    if not prop_id:
-        return jsonify({"error": "property_id required (or have an active lease)"}), 400
+    # A tenant can only file against the property they actually lease (never a client-chosen one).
+    lease = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
+    if not lease:
+        return jsonify({"error": "You need an active lease to submit a maintenance request"}), 400
+    if prop_id and int(prop_id) != lease.property_id:
+        return jsonify({"error": "property_id does not match your lease"}), 403
+    prop_id = lease.property_id
 
     req = MaintenanceRequest(
         tenant_id   = tenant.id,

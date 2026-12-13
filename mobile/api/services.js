@@ -50,6 +50,7 @@ export const tenantService = {
   create:        (data)     => apiClient.post('/tenants', data),
   update:        (id, data) => apiClient.put(`/tenants/${id}`, data),
   getPayments:   (id)       => apiClient.get(`/tenants/${id}/payments`),
+  // POST /tenants/<id>/payments { amount, method, invoice_id? } -> applied to oldest unpaid invoice by default
   recordPayment: (id, data) => apiClient.post(`/tenants/${id}/payments`, data),
 };
 
@@ -65,7 +66,7 @@ export const maintenanceService = {
   create:       (data)           => apiClient.post('/maintenance', data),
   update:       (id, data)       => apiClient.put(`/maintenance/${id}`, data),
   updateStatus: (id, status, notes = '') =>
-    apiClient.patch(`/maintenance/${id}/status`, { status, notes }),
+    apiClient.patch(`/maintenance/${id}/status`, { status, note: notes }),
 
   // Photo upload — multipart/form-data
   uploadPhoto: async (id, photoUri) => {
@@ -115,6 +116,8 @@ export const leaseService = {
 // ══════════════════════════════════════════════
 export const reportService = {
   getSummary: () => apiClient.get('/reports/summary'),
+  // Returns { url } — a 2-minute, single-purpose download link (a browser tab cannot send our auth header)
+  downloadLink: (type, month) => apiClient.post('/reports/link', { type, month }),
   // CSV/PDF downloads open in browser (see ReportsScreen.js)
 };
 

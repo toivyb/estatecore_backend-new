@@ -22,6 +22,7 @@ class Config:
 
     JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or SECRET_KEY
     # Short-lived access token + long-lived, rotating, revocable refresh token.
+    JWT_QUERY_STRING_NAME = "dl"
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(minutes=int(os.environ.get("ACCESS_TOKEN_MINUTES", "30")))
     JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=int(os.environ.get("REFRESH_TOKEN_DAYS", "30")))
 

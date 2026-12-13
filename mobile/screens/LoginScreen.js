@@ -23,11 +23,8 @@ export default function LoginScreen({ navigation }) {
     try {
       const { user } = await authService.login(email.trim(), password);
       // Navigate based on role
-      if (user.role === 'admin' || user.role === 'manager') {
-        navigation.replace('Dashboard');
-      } else {
-        navigation.replace('TenantHome');
-      }
+      // Backend roles: super_admin / property_manager / property_admin (staff) and tenant (resident portal)
+      navigation.replace(user.role === 'tenant' ? 'TenantHome' : 'Dashboard');
     } catch (err) {
       Alert.alert(
         'Login failed',

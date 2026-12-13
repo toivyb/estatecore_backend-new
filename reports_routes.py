@@ -33,6 +33,29 @@ def _check_admin():
     return user
 
 
+@reports_bp.route("/reports/link", methods=["POST"])
+@jwt_required()
+def report_link():
+    """Mint a 2-minute, report-only token so a browser tab can download a CSV/PDF (it cannot send an
+    Authorization header). The token is rejected everywhere except /reports/* (see create_app)."""
+    from flask_jwt_extended import create_access_token, get_jwt_identity
+    from datetime import timedelta
+    user = _check_admin()
+    data = request.get_json(silent=True) or {}
+    kinds = {"rentRoll": "/reports/rent-roll", "income": "/reports/income",
+             "lateFees": "/reports/late-fees", "pdf": "/reports/export/pdf"}
+    kind = data.get("type")
+    if kind not in kinds:
+        return jsonify({"error": f"type must be one of {sorted(kinds)}"}), 400
+    path = kinds[kind]
+    token = create_access_token(identity=str(user.id), expires_delta=timedelta(minutes=2),
+                                additional_claims={"role": user.role, "scope": "report", "path": path})
+    qs = f"dl={token}"
+    if kind == "income" and data.get("month"):
+        qs += f"&month={data['month']}"
+    return jsonify({"url": f"{path}?{qs}", "expires_in": 120})
+
+
 # ─── JSON Summary ─────────────────────────────────────────────────────────────
 
 @reports_bp.route("/reports/summary", methods=["GET"])
@@ -82,7 +105,7 @@ def summary():
 # ─── Rent Roll CSV ────────────────────────────────────────────────────────────
 
 @reports_bp.route("/reports/rent-roll", methods=["GET"])
-@jwt_required()
+@jwt_required(locations=["headers", "query_string"])
 def rent_roll_csv():
     user    = _check_admin()
     tenants = org_scope(
@@ -126,7 +149,7 @@ def rent_roll_csv():
 # ─── Monthly Income CSV ───────────────────────────────────────────────────────
 
 @reports_bp.route("/reports/income", methods=["GET"])
-@jwt_required()
+@jwt_required(locations=["headers", "query_string"])
 def income_csv():
     user      = _check_admin()
     month_str = request.args.get("month")  # YYYY-MM
@@ -178,7 +201,7 @@ def income_csv():
 # ─── Late Fees CSV ────────────────────────────────────────────────────────────
 
 @reports_bp.route("/reports/late-fees", methods=["GET"])
-@jwt_required()
+@jwt_required(locations=["headers", "query_string"])
 def late_fees_csv():
     user = _check_admin()
     tenant_ids = [
@@ -215,7 +238,7 @@ def late_fees_csv():
 # ─── PDF Rent Roll ────────────────────────────────────────────────────────────
 
 @reports_bp.route("/reports/export/pdf", methods=["GET"])
-@jwt_required()
+@jwt_required(locations=["headers", "query_string"])
 def rent_roll_pdf():
     """Generate a PDF rent roll. Requires reportlab."""
     user = _check_admin()

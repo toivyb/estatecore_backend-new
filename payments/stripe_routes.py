@@ -292,6 +292,19 @@ def list_invoices():
 
 
 # ── Record Cash Payment (admin/manager only) ──────────────────────────────────
+def apply_offline_payment(invoice, amount, method="cash"):
+    """Record a confirmed offline payment; mark the invoice paid once confirmed payments cover it."""
+    record = PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=amount,
+                           method=method, status="confirmed")
+    db.session.add(record)
+    db.session.flush()
+    total = sum(p.amount_paid or 0 for p in PaymentRecord.query.filter_by(invoice_id=invoice.id).all()
+                if p.status in (None, "confirmed"))
+    invoice.is_paid = total + 0.005 >= float(invoice.amount_due)
+    db.session.commit()
+    return record, total
+
+
 @payments_bp.route("/record-cash", methods=["POST"])
 @jwt_required()
 def record_cash_payment():
@@ -319,21 +332,7 @@ def record_cash_payment():
     if invoice.is_paid:
         return jsonify({"error": "Invoice is already paid"}), 409
 
-    record = PaymentRecord(
-        tenant_id=invoice.tenant_id,
-        invoice_id=invoice.id,
-        amount_paid=amount_paid,
-        method=data.get("method", "cash"),
-        status="confirmed",
-    )
-    db.session.add(record)
-    db.session.flush()
-
-    # Mark paid only once confirmed payments cover the amount due (supports partial payments).
-    total = sum(p.amount_paid or 0 for p in PaymentRecord.query.filter_by(invoice_id=invoice.id).all()
-                if p.status in (None, "confirmed"))
-    invoice.is_paid = total + 0.005 >= float(invoice.amount_due)
-    db.session.commit()
+    record, total = apply_offline_payment(invoice, amount_paid, data.get("method", "cash"))
 
     return jsonify({"message": "Payment recorded", "payment_id": record.id,
                     "invoice_paid": invoice.is_paid, "total_paid": round(total, 2),

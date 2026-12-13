@@ -1,15 +1,59 @@
 // mobile/api/AuthService.js
-// Wired to your actual backend: POST /auth/login → { token }
+// Auth against POST /auth/login, /auth/refresh, /auth/logout
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const BASE_URL   = 'https://your-backend-api.com'; // ← replace with your deployed URL
+// API base URL comes from the build environment (Expo inlines EXPO_PUBLIC_* at build time):
+//   EXPO_PUBLIC_API_URL=https://api.yourdomain.com npx expo start
+// There is deliberately no default: a missing URL is a loud error, not a request to a made-up host.
+const BASE_URL   = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
 const PROJECT_ID = 'a0657e1e-6e40-471f-a6cb-d5facefda687';
 
 class AuthService {
   // ── Token storage ───────────────────────────────────────────
   async saveToken(token) {
     await AsyncStorage.setItem('auth_token', token);
+  }
+
+  async saveRefreshToken(token) {
+    if (token) await AsyncStorage.setItem('refresh_token', token);
+  }
+
+  async getRefreshToken() {
+    return AsyncStorage.getItem('refresh_token');
+  }
+
+  assertConfigured() {
+    if (!BASE_URL) {
+      throw new Error('App is not configured: set EXPO_PUBLIC_API_URL to your backend URL and rebuild.');
+    }
+  }
+
+  // Exchange the refresh token for a new pair. Concurrent callers share one in-flight refresh
+  // (refresh tokens rotate, so a second parallel refresh would be rejected as reuse).
+  async refresh() {
+    if (this._refreshing) return this._refreshing;
+    this._refreshing = (async () => {
+      const rt = await this.getRefreshToken();
+      if (!rt) throw new Error('SESSION_EXPIRED');
+      const res = await fetch(`${BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${rt}`, 'X-Project-ID': PROJECT_ID },
+      });
+      if (!res.ok) {
+        await this.clearAll();
+        throw new Error('SESSION_EXPIRED');
+      }
+      const data = await res.json();
+      await this.saveToken(data.access_token);
+      await this.saveRefreshToken(data.refresh_token);
+      return data.access_token;
+    })();
+    try {
+      return await this._refreshing;
+    } finally {
+      this._refreshing = null;
+    }
   }
 
   async getToken() {
@@ -26,7 +70,7 @@ class AuthService {
   }
 
   async clearAll() {
-    await AsyncStorage.multiRemove(['auth_token', 'auth_user']);
+    await AsyncStorage.multiRemove(['auth_token', 'refresh_token', 'auth_user']);
   }
 
   // ── JWT decode / expiry ─────────────────────────────────────
@@ -48,6 +92,7 @@ class AuthService {
   // ── Login ───────────────────────────────────────────────────
   // Your backend: POST /auth/login → { token: "..." }
   async login(email, password) {
+    this.assertConfigured();
     const res = await fetch(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: {
@@ -66,6 +111,7 @@ class AuthService {
     // Backend returns { access_token, token (alias), user }
     const token = data.access_token || data.token;
     await this.saveToken(token);
+    await this.saveRefreshToken(data.refresh_token);
 
     // Backend now returns user inline; fall back to fetchMe if absent
     const user = data.user || await this.fetchMe(token);
@@ -91,16 +137,24 @@ class AuthService {
   async getValidToken() {
     const token = await this.getToken();
     if (!token) throw new Error('NOT_AUTHENTICATED');
-    // Your backend issues 24h tokens — check if still valid
-    if (this.isExpired(token)) {
-      await this.clearAll();
-      throw new Error('SESSION_EXPIRED');
-    }
+    // Access tokens are short-lived; renew silently with the refresh token when (nearly) expired.
+    if (this.isExpired(token)) return this.refresh();
     return token;
   }
 
   // ── Logout ──────────────────────────────────────────────────
   async logout() {
+    try {  // best effort: revoke server-side so a stolen token stops working
+      const token = await this.getToken();
+      const refresh_token = await this.getRefreshToken();
+      if (token && BASE_URL) {
+        await fetch(`${BASE_URL}/auth/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-Project-ID': PROJECT_ID },
+          body: JSON.stringify({ refresh_token }),
+        });
+      }
+    } catch { /* offline logout still clears the device */ }
     await this.clearAll();
   }
 

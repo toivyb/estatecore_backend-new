@@ -38,6 +38,19 @@ def create_app(config_class=Config):
         from models import RevokedToken
         return RevokedToken.query.filter_by(jti=payload["jti"]).first() is not None
 
+    @jwt.token_verification_loader
+    def _scope_check(_header, payload):
+        """Report-download tokens work only for the one /reports/* path they were minted for."""
+        from flask import request
+        scoped = payload.get("scope") == "report"
+        if scoped:
+            return request.path == payload.get("path")
+        return "dl" not in request.args or request.method == "POST"   # ?dl= must carry a scoped token
+
+    @jwt.token_verification_failed_loader
+    def _verification_failed(_header, _payload):
+        return jsonify({"error": "token_not_valid_here", "code": "TOKEN_SCOPE"}), 401
+
     @jwt.expired_token_loader
     def _expired(_header, _payload):
         return jsonify({"error": "token_expired", "code": "TOKEN_EXPIRED"}), 401

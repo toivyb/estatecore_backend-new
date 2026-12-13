@@ -332,6 +332,40 @@ def _tenant_dict(t):
     }
 
 
+@mgmt_bp.route("/tenants/<int:tid>/payments", methods=["POST"])
+@jwt_required()
+@admin_required
+def tenant_record_payment(tid):
+    """
+    POST /tenants/<id>/payments   Body: { "amount": 600, "method": "cash", "invoice_id": N (opt) }
+    Records an offline payment against the given invoice, or the tenant's oldest unpaid one.
+    """
+    from models import RentInvoice
+    from payments.stripe_routes import apply_offline_payment
+    user = get_current_user()
+    org_scope(User.query.filter_by(role="tenant"), User, user).filter_by(id=tid).first_or_404()
+    data = request.get_json() or {}
+    try:
+        amount = round(float(data.get("amount", data.get("amount_paid"))), 2)
+    except (TypeError, ValueError):
+        return jsonify({"error": "amount must be a number"}), 400
+    if amount <= 0:
+        return jsonify({"error": "amount must be greater than zero"}), 400
+    method = str(data.get("method") or "cash")
+    if method not in ("cash", "bank_transfer", "cheque", "check"):
+        return jsonify({"error": "method must be cash, bank_transfer or cheque"}), 400
+
+    q = org_scope(RentInvoice.query, RentInvoice, user).filter_by(tenant_id=tid, is_paid=False)
+    invoice = q.filter_by(id=data["invoice_id"]).first() if data.get("invoice_id") else q.order_by(RentInvoice.due_date.asc()).first()
+    if not invoice:
+        return jsonify({"error": "No unpaid invoice found for this tenant"}), 404
+
+    record, total = apply_offline_payment(invoice, amount, method)
+    return jsonify({"message": "Payment recorded", "payment_id": record.id, "invoice_id": invoice.id,
+                    "invoice_paid": invoice.is_paid, "total_paid": round(total, 2),
+                    "remaining": round(max(float(invoice.amount_due) - total, 0), 2)}), 201
+
+
 @mgmt_bp.route("/tenants/<int:tid>/payments", methods=["GET"])
 @jwt_required()
 @admin_required
@@ -504,7 +538,8 @@ def update_maintenance_status(rid):
     """
     req    = _maint_scoped(rid)
     data   = request.get_json() or {}
-    status = data.get("status", "").strip()
+    status = str(data.get("status") or "").strip()
+    status = _STATUS_MAP.get(status.lower(), status)     # accept mobile slugs: open / in_progress / resolved
 
     allowed = {"Pending", "In Progress", "Resolved", "Cancelled"}
     if status not in allowed:
@@ -514,7 +549,7 @@ def update_maintenance_status(rid):
     db.session.commit()
 
     # Notify the tenant
-    note = data.get("note", "")
+    note = data.get("note") or data.get("notes") or ""
     body = f"Your maintenance request '{req.title}' status changed to {status}."
     if note:
         body += f" Note: {note}"

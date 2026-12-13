@@ -8,6 +8,7 @@ import {
   RefreshControl, Linking, Alert,
 } from 'react-native';
 import { reportService } from '../api/services';
+import { BASE_URL } from '../api/AuthService';
 
 const StatTile = ({ label, value, color = '#4f8ef7', prefix = '' }) => (
   <View style={[styles.tile, { borderTopColor: color }]}>
@@ -36,20 +37,22 @@ export default function ReportsScreen() {
   useEffect(() => { load(); }, []);
 
   const download = (type) => {
-    const BASE_URL = 'https://your-backend-api.com';
-    const urls = {
-      rentRoll:  `${BASE_URL}/reports/rent-roll`,
-      income:    `${BASE_URL}/reports/income?month=${month}`,
-      lateFees:  `${BASE_URL}/reports/late-fees`,
-      pdf:       `${BASE_URL}/reports/export/pdf`,
-    };
-    const url = urls[type];
     Alert.alert(
       'Download Report',
       `This will open the ${type} report in your browser for download.`,
       [
         { text: 'Cancel' },
-        { text: 'Open', onPress: () => Linking.openURL(url) },
+        {
+          text: 'Open',
+          onPress: async () => {
+            try {
+              const { url } = await reportService.downloadLink(type, month);
+              Linking.openURL(`${BASE_URL}${url}`);
+            } catch (e) {
+              Alert.alert('Could not prepare the report', e.message);
+            }
+          },
+        },
       ]
     );
   };
