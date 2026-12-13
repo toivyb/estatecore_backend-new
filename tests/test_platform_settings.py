@@ -14,7 +14,7 @@ def test_only_the_platform_admin_and_only_with_password(client, world, auth):
     assert client.put("/platform/settings", headers=auth.adminA, json={"values": {"RENT_DUE_DAY": 5}, "password": PW}).status_code == 403
     v = client.get("/platform/settings", headers=auth.root).get_json()
     keys = {f["key"] for s in v["sections"] for f in s["fields"]}
-    assert {"STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "BASE_URL", "RENT_DUE_DAY", "GATE_API_KEY"} <= keys
+    assert {"STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "BASE_URL", "RENT_DUE_DAY", "LPR_MIN_CONFIDENCE"} <= keys and "GATE_API_KEY" not in keys
     assert "SECRET_KEY" in v["server_only"] and "DATABASE_URL" not in keys
     r = _put(client, auth.root, {"RENT_DUE_DAY": 5}, password="wrong")
     assert r.status_code == 403 and r.get_json()["code"] == "PASSWORD_REQUIRED"
@@ -64,11 +64,11 @@ def test_rent_rules_from_the_app(client, world, auth, app):
 def test_web_address_gate_key_and_platform_admins(client, world, auth):
     import models as M
     assert _put(client, auth.root, {"BASE_URL": "app.example.com/x"}).status_code == 400
-    v = _put(client, auth.root, {"BASE_URL": "https://app.example.com/", "GATE_API_KEY": "g" * 30}).get_json()
+    v = _put(client, auth.root, {"BASE_URL": "https://app.example.com/", "LPR_MIN_CONFIDENCE": 80}).get_json()
     assert v["public_url"] == "https://app.example.com"
     assert v["webhooks"]["connect"] == "https://app.example.com/api/payments/connect/webhook"
     import platform_config
-    assert platform_config.get("GATE_API_KEY") == "g" * 30
+    assert platform_config.get_float("LPR_MIN_CONFIDENCE") == 80
     # extra platform admin logins take effect right away
     assert _put(client, auth.root, {"PLATFORM_ADMIN_EMAILS": "ownerB@test.com"}).status_code == 200
     assert M.User.query.filter_by(email="ownerB@test.com").one().role == "platform_admin"

@@ -161,9 +161,12 @@ def update_unit(uid):
             rent = float(data["monthly_rent"])
             if rent < 0:
                 return jsonify({"error": "monthly_rent can't be negative"}), 400
-            u.monthly_rent = rent
             if lease and data.get("apply_to_lease"):
+                if lease.signed_doc_path:
+                    return jsonify({"error": "The current tenant signed their lease at the old rent, so it can't change mid-lease. "
+                                             "The new rent applies to the next lease for this unit.", "code": "SIGNED_TERMS_LOCKED"}), 409
                 lease.monthly_rent = rent
+            u.monthly_rent = rent
         for key, cast in (("bedrooms", int), ("bathrooms", float), ("sqft", int)):
             if key in data:
                 setattr(u, key, _num(data, key, cast))

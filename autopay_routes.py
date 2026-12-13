@@ -199,12 +199,79 @@ def _fail(pm, invoice, org, reason, code=None):
     pm.last_failure_at, pm.last_failure_code = datetime.utcnow(), (code or "")[:80]
     hard = code in HARD_STOP_CODES
     if hard:
-        pm.failures = MAX_FAILURES              # no further attempts at all
+        # The bank says the debit wasn't authorised / the account is closed or unusable: under Nacha rules we must
+        # not debit it again. Stop for good until the tenant saves a new authorisation.
+        pm.failures = MAX_FAILURES
         pm.autopay = False
+        from audit import audit
+        audit(None, "autopay.hard_stop", "payment_method", pm.id, org_id=pm.org_id, code=code)
     paused = pm.failures >= MAX_FAILURES
+    if hard:
+        _notify(invoice.tenant_id, "Autopay stopped",
+                f"Your bank refused the debit for rent invoice #{invoice.id} ({code.replace('_', ' ')}), so autopay is off and "
+                "we won't try that account again. Please pay manually, or save a payment method again to restart autopay.")
+        _notify_org_admins(org, "Autopay stopped by the bank",
+                           f"Tenant #{invoice.tenant_id}'s bank refused the debit for invoice #{invoice.id} ({code}). Autopay is off "
+                           "for them and that account won't be debited again.")
+        return
     _notify(invoice.tenant_id, "Autopay payment failed",
             f"We couldn't charge your saved payment method for rent invoice #{invoice.id}. {'Autopay is stopped: save a payment method again to turn it back on. ' if paused else ''}Please pay manually.")
     _notify_org_admins(org, "Autopay failed", f"Autopay failed for tenant #{invoice.tenant_id}, invoice #{invoice.id} ({reason}).")
+
+
+def _failure_code(pi_or_err, account_id=None):
+    """The specific reason a payment failed. For bank debits it lives on the charge (failure_code), not the intent."""
+    err = (pi_or_err.get("last_payment_error") if hasattr(pi_or_err, "get") else None) or {}
+    code = err.get("decline_code") or err.get("code")
+    charge_id = pi_or_err.get("latest_charge") if hasattr(pi_or_err, "get") else None
+    if isinstance(charge_id, dict):
+        return charge_id.get("failure_code") or code
+    if charge_id and account_id and stripe.api_key:
+        try:
+            ch = stripe.Charge.retrieve(charge_id, stripe_account=account_id)
+            return ch.get("failure_code") or code
+        except stripe.StripeError:
+            pass
+    return code
+
+
+def _record_autopay(invoice, org, pi, cents):
+    """Save the outcome of an autopay PaymentIntent (succeeded or still processing) exactly once."""
+    from payments.stripe_routes import refresh_paid, flag_overpaid
+    if PaymentRecord.query.filter_by(stripe_ref=pi["id"]).first():
+        return None
+    status = pi.get("status")
+    if status == "succeeded":
+        rec = PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=cents / 100,
+                            method="stripe_autopay", status="confirmed", stripe_ref=pi["id"])
+        db.session.add(rec)
+        db.session.flush()
+        refresh_paid(invoice)
+        flag_overpaid(invoice, org)
+        _notify(invoice.tenant_id, "Rent paid automatically", f"${cents / 100:.2f} was charged to your saved payment method.")
+        return "paid"
+    if status == "processing":       # bank debit: settles in a few days
+        rec = PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=cents / 100,
+                            method="stripe_autopay_ach", status="pending", stripe_ref=pi["id"])
+        db.session.add(rec)
+        _notify(invoice.tenant_id, "Bank payment started", f"${cents / 100:.2f} is being debited from your bank. It can take a few days.")
+        return "pending"
+    return None
+
+
+def _earlier_attempt(invoice, pm, org):
+    """A charge for this invoice that Stripe already has (e.g. our side lost the response) — never charge twice."""
+    try:
+        since = int((datetime.utcnow() - timedelta(days=40)).timestamp())
+        found = stripe.PaymentIntent.list(customer=pm.stripe_customer_id, created={"gte": since}, limit=100,
+                                          stripe_account=org.stripe_account_id)
+    except stripe.StripeError:
+        return "unknown"                 # can't tell: don't risk a second charge today
+    for pi in (found.get("data") or []):
+        meta = pi.get("metadata") or {}
+        if meta.get("invoice_id") == str(invoice.id) and meta.get("autopay") and pi.get("status") in ("succeeded", "processing", "requires_capture"):
+            return pi
+    return None
 
 
 def remaining_due_safe(inv):
@@ -234,6 +301,14 @@ def _notice_served(invoice, owed):
 def charge_invoice(invoice, pm):
     """Charge the remaining balance. Returns 'paid' | 'pending' | 'failed' | 'skipped'."""
     from payments.stripe_routes import _platform_fee_cents, confirmed_paid, remaining_due
+    if invoice.org_id != pm.org_id or invoice.tenant_id != pm.tenant_id:
+        # The saved method belongs to a different landlord (or tenant): the wrong landlord must never be paid.
+        current_app.logger.error("Autopay refused: invoice #%s (org %s) vs payment method #%s (org %s)",
+                                 invoice.id, invoice.org_id, pm.id, pm.org_id)
+        from audit import audit
+        audit(None, "autopay.org_mismatch", "rent_invoice", invoice.id, org_id=invoice.org_id, pm_org=pm.org_id)
+        db.session.commit()
+        return "skipped"
     org = Organization.query.get(pm.org_id)
     from integrations_routes import is_shadow
     if is_shadow(pm.org_id):                    # another platform is the system of record: never move money from here
@@ -249,6 +324,15 @@ def charge_invoice(invoice, pm):
         return "skipped"
     if PaymentRecord.query.filter_by(invoice_id=invoice.id, status="pending").filter(PaymentRecord.method.like("stripe_autopay%")).first():
         return "skipped"             # an earlier bank payment is still settling
+    # Did an earlier attempt already reach Stripe (its answer lost on the way back)? Then record that, don't charge again.
+    earlier = _earlier_attempt(invoice, pm, org)
+    if earlier == "unknown":
+        return "skipped"
+    if earlier:
+        amt = int(earlier.get("amount_received") or earlier.get("amount") or 0)
+        out = _record_autopay(invoice, org, earlier, amt) or "skipped"
+        db.session.commit()
+        return out
     cents = int(round(owed * 100))
     fee = _platform_fee_cents(cents, org)
     try:
@@ -257,33 +341,26 @@ def charge_invoice(invoice, pm):
             amount=cents, currency="usd", customer=pm.stripe_customer_id, payment_method=pm.payment_method_id,
             off_session=True, confirm=True, payment_method_types=[pm.kind or "card"],
             metadata={"invoice_id": str(invoice.id), "org_id": str(org.id), "autopay": "1"},
-            idempotency_key=f"autopay-{invoice.id}-{cents}-{date.today().isoformat()}",
+            # Same key for every retry of this bill until a definite failure (Stripe replays the first result for 24h;
+            # after that the lookup above finds the original charge).
+            idempotency_key=f"autopay-{invoice.id}-{cents}-try{pm.failures or 0}",
             stripe_account=org.stripe_account_id, **kw)
+    except (stripe.APIConnectionError, stripe.RateLimitError) as e:
+        # No answer: the charge may or may not exist at Stripe. Don't count it as a failure and don't retry blindly;
+        # the next run looks it up first.
+        current_app.logger.warning("Autopay for invoice #%s got no answer from Stripe: %s", invoice.id, type(e).__name__)
+        return "skipped"
     except stripe.StripeError as e:
         _fail(pm, invoice, org, type(e).__name__, code=getattr(e, "code", None) or getattr(getattr(e, "error", None), "code", None))
         db.session.commit()
         return "failed"
-    status = pi.get("status")
-    if status == "succeeded":
-        db.session.add(PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=cents / 100,
-                                     method="stripe_autopay", status="confirmed"))
-        db.session.add(ExternalRef(org_id=org.id, provider="stripe", entity="autopay_pi", external_id=pi["id"], local_id=invoice.id))
-        db.session.flush()
-        invoice.is_paid = confirmed_paid(invoice) + 0.005 >= float(invoice.amount_due)
-        _notify(invoice.tenant_id, "Rent paid automatically", f"${cents / 100:.2f} was charged to your saved payment method.")
-        pm.failures = 0
+    out = _record_autopay(invoice, org, pi, cents)
+    if out:
+        if out == "paid":
+            pm.failures = 0
         db.session.commit()
-        return "paid"
-    if status == "processing":       # bank debit: settles in a few days
-        rec = PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=cents / 100,
-                            method="stripe_autopay_ach", status="pending")
-        db.session.add(rec)
-        db.session.flush()
-        db.session.add(ExternalRef(org_id=org.id, provider="stripe", entity="autopay_pi", external_id=pi["id"], local_id=rec.id))
-        _notify(invoice.tenant_id, "Bank payment started", f"${cents / 100:.2f} is being debited from your bank. It can take a few days.")
-        db.session.commit()
-        return "pending"
-    _fail(pm, invoice, org, f"status {status}")
+        return out
+    _fail(pm, invoice, org, f"status {pi.get('status')}", code=_failure_code(pi, org.stripe_account_id))
     db.session.commit()
     return "failed"
 
@@ -302,6 +379,7 @@ def run_autopay(today=None):
             if pm.autopay_consent_at and remaining_due_safe(inv) >= 1.0:
                 _notice_served(inv, remaining_due_safe(inv))
         for inv in RentInvoice.query.filter(RentInvoice.tenant_id == pm.tenant_id, RentInvoice.is_paid.is_(False),
+                                            RentInvoice.org_id == pm.org_id,      # only this landlord's bills
                                             RentInvoice.due_date <= today).all():
             out[charge_invoice(inv, pm)] += 1
             if (pm.failures or 0) >= MAX_FAILURES:
@@ -330,31 +408,41 @@ def handle_connect_event(etype, obj, account_id):
             if etype == "payment_method.detached":
                 pm.payment_method_id = pm.kind = pm.brand = pm.last4 = None
             _notify(pm.tenant_id, "Autopay stopped", "Your saved payment method's authorisation was cancelled, so autopay is off.")
+            from payments.stripe_routes import _notify_org_admins
+            _notify_org_admins(org, "Autopay stopped", f"Tenant #{pm.tenant_id}'s bank authorisation was cancelled, so autopay is off "
+                                                       "for them and that account won't be debited again.")
             from audit import audit
             audit(None, "autopay.revoked_by_bank", "payment_method", pm.id, org_id=org.id, event=etype)
             db.session.commit()
         return True
-    if etype in ("payment_intent.succeeded", "payment_intent.payment_failed") and (obj.get("metadata") or {}).get("autopay"):
-        ref = ExternalRef.query.filter_by(provider="stripe", entity="autopay_pi", external_id=obj.get("id")).first()
-        org = Organization.query.get(ref.org_id) if ref else None
-        if not ref or not org or org.stripe_account_id != account_id:
+    if etype in ("payment_intent.succeeded", "payment_intent.processing", "payment_intent.payment_failed") \
+            and (obj.get("metadata") or {}).get("autopay"):
+        from payments.stripe_routes import refresh_paid, flag_overpaid
+        meta = obj.get("metadata") or {}
+        inv = RentInvoice.query.get(int(meta["invoice_id"])) if str(meta.get("invoice_id") or "").isdigit() else None
+        org = Organization.query.get(inv.org_id) if inv and inv.org_id else None
+        if not inv or not org or org.stripe_account_id != account_id:
+            return True                  # not this account's bill: ignore
+        rec = PaymentRecord.query.filter_by(stripe_ref=obj.get("id")).first()
+        if rec is None:                  # our side never saw the answer (lost response): record it now
+            if etype in ("payment_intent.succeeded", "payment_intent.processing"):
+                _record_autopay(inv, org, obj, int(obj.get("amount_received") or obj.get("amount") or 0))
+                db.session.commit()
             return True
-        rec = PaymentRecord.query.get(ref.local_id) if (obj.get("metadata") or {}).get("invoice_id") and \
-            PaymentRecord.query.filter_by(id=ref.local_id, method="stripe_autopay_ach").first() else None
-        if rec and rec.status == "pending":
-            from payments.stripe_routes import confirmed_paid
-            inv = RentInvoice.query.get(rec.invoice_id)
+        if rec.status == "pending":
             if etype == "payment_intent.succeeded":
                 rec.status = "confirmed"
                 db.session.flush()
-                inv.is_paid = confirmed_paid(inv) + 0.005 >= float(inv.amount_due)
+                refresh_paid(inv)
+                flag_overpaid(inv, org)  # e.g. cash was also recorded while this debit was clearing
                 _notify(inv.tenant_id, "Bank payment received", f"${rec.amount_paid:.2f} cleared for rent invoice #{inv.id}.")
-            else:
+            elif etype == "payment_intent.payment_failed":
                 rec.status = "rejected"
-                pm = TenantPaymentMethod.query.filter_by(tenant_id=inv.tenant_id).first()
+                db.session.flush()
+                refresh_paid(inv)        # the balance is open again
+                pm = TenantPaymentMethod.query.filter_by(tenant_id=inv.tenant_id, org_id=org.id).first()
                 if pm:
-                    err = obj.get("last_payment_error") or {}
-                    _fail(pm, inv, org, "bank debit failed", code=err.get("code") or err.get("decline_code"))
+                    _fail(pm, inv, org, "bank debit failed", code=_failure_code(obj, account_id))
             db.session.commit()
         return True
     return False

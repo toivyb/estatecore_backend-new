@@ -133,6 +133,7 @@ def _autopay_ready(client, world, monkeypatch):
                                          kind="us_bank_account", last4="6789", autopay=False, failures=0))
     db.session.commit()
     monkeypatch.setattr(A.stripe, "api_key", "sk_test")
+    monkeypatch.setattr(A.stripe.PaymentIntent, "list", staticmethod(lambda **k: {"data": []}))   # nothing charged before
 
 
 def test_autopay_needs_recorded_consent(client, world, monkeypatch):

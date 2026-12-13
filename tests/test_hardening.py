@@ -20,20 +20,27 @@ def _set_plate(world, tag="A", plate="ABC 123"):
 # ── gate ─────────────────────────────────────────────────────────────────────
 def test_gate_requires_key_and_fails_closed(client, world, monkeypatch):
     _set_plate(world)
-    monkeypatch.delenv("GATE_API_KEY", raising=False)
     assert client.post("/access/check", json={"plate": "ABC123"}).status_code == 401
     assert client.post("/access/check", json={"plate": "ABC123"}, headers={"X-Gate-Key": ""}).status_code == 401
+    # there is no shared/global key any more, whatever the server file says
     monkeypatch.setenv("GATE_API_KEY", "gatekey")
+    assert client.post("/access/check", json={"plate": "ABC123"}, headers={"X-Gate-Key": "gatekey"}).status_code == 401
     assert client.post("/access/check", json={"plate": "ABC123"}, headers={"X-Gate-Key": "wrong"}).status_code == 401
 
 
-def test_gate_decides_from_current_invoices_not_old_payments(client, world, monkeypatch):
+def _garage(client, h, pid, refuse=True):
+    g = client.post("/gates", json={"property_id": pid, "name": "Garage", "kind": "garage"}, headers=h).get_json()
+    if refuse:
+        assert client.patch(f"/gates/{g['id']}", json={"deny_overdue": True, "confirm_agreement_allows": True}, headers=h).status_code == 200
+    return {"X-Gate-Key": g["api_key"]}
+
+
+def test_gate_decides_from_current_invoices_not_old_payments(client, world, auth, monkeypatch):
     from extensions import db
     import models as M
-    monkeypatch.setenv("GATE_API_KEY", "gatekey")
     _set_plate(world)
-    H = {"X-Gate-Key": "gatekey"}
-    call = lambda plate="abc-123": client.post("/access/check", json={"plate": plate}, headers=H)
+    H = _garage(client, auth.adminA, world["A"]["prop"])        # a garage that refuses overdue tenants
+    call = lambda plate="abc-123": client.post("/access/check", json={"plate": plate, "confidence": 95}, headers=H)
     inv = M.RentInvoice.query.get(world["A"]["inv"])
     inv.due_date = date.today() - timedelta(days=30)          # overdue, unpaid
     # a historical "Paid" legacy record with the same NAME must no longer open the gate
@@ -53,11 +60,16 @@ def test_gate_decides_from_current_invoices_not_old_payments(client, world, monk
 
 
 def test_gate_ambiguous_plate_denied_and_admin_is_org_scoped(client, auth, world, monkeypatch):
-    monkeypatch.setenv("GATE_API_KEY", "gatekey")
+    from extensions import db
+    import models as M
     _set_plate(world, "A", "SAME1")
     _set_plate(world, "B", "SAME1")
-    r = client.post("/access/check", json={"plate": "SAME1"}, headers={"X-Gate-Key": "gatekey"})
+    twin = M.User(name="Twin", email="twin@test.com", role="tenant", org_id=world["A"]["org"], plate="SAME-1")
+    twin.set_password("Passw0rd!long"); db.session.add(twin); db.session.commit()
+    H = _garage(client, auth.adminA, world["A"]["prop"], refuse=False)
+    r = client.post("/access/check", json={"plate": "SAME1", "confidence": 95}, headers=H)
     assert r.status_code == 409 and r.get_json()["access"] == "denied"
+    twin.plate = None; db.session.commit()
     # an admin only ever sees their own organisation's tenants
     ra = client.post("/access/check", json={"plate": "SAME1"}, headers=auth.adminA)
     assert ra.status_code == 200 and ra.get_json().get("user_id") == world["A"]["tenant"]

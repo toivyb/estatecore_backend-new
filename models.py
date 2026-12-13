@@ -116,6 +116,13 @@ class Gate(db.Model):
     is_active = db.Column(db.Boolean, default=True)
     last_seen = db.Column(db.DateTime)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # entrance (a residential way in) | garage | amenity. Refusing tenants with overdue rent is OFF by default and can
+    # only be switched on for a garage or amenity gate, by an admin who confirms their lease allows it. Never for an
+    # entrance: locking a resident out of their home for non-payment is illegal in New York.
+    kind = db.Column(db.String(12), default="entrance", server_default="entrance")
+    deny_overdue = db.Column(db.Boolean, default=False, server_default=db.false())
+    deny_overdue_ack_at = db.Column(db.DateTime, nullable=True)
+    deny_overdue_ack_by = db.Column(db.Integer, nullable=True)
 
 
 class PlateEntry(db.Model):
@@ -177,6 +184,10 @@ class RentInvoice(db.Model):
     kind = db.Column(db.String(20), nullable=True)
     description = db.Column(db.String(120), nullable=True)
     lease_id = db.Column(db.Integer, nullable=True, index=True)
+    # What the bill is for: "2027-01" for monthly rent, "move-in" for deposit / first month. With lease_id and kind
+    # it is unique, so two billing runs at the same moment can never bill the same month twice.
+    period = db.Column(db.String(16), nullable=True)
+    __table_args__ = (db.UniqueConstraint("lease_id", "kind", "period", name="uq_invoice_lease_kind_period"),)
 
     tenant = db.relationship("User", backref="rent_invoices")
 
@@ -194,6 +205,9 @@ class PaymentRecord(db.Model):
     # 'confirmed'— admin verified or Stripe webhook confirmed
     # 'rejected' — admin rejected (wrong amount, bounce, etc.)
     status = db.Column(db.String(20), default="confirmed")
+    # The Stripe PaymentIntent behind this payment (card checkout or autopay), so refunds, disputes and bank
+    # results find exactly this payment.
+    stripe_ref = db.Column(db.String(80), nullable=True, index=True)
 
     tenant = db.relationship("User", backref="payment_records")
     invoice = db.relationship("RentInvoice", backref="payment_records")
@@ -449,6 +463,7 @@ class Lease(db.Model):
     signed_at       = db.Column(db.DateTime, nullable=True)
     signed_by       = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)   # who uploaded it
     signed_doc_sha256 = db.Column(db.String(64), nullable=True)   # fingerprint of the stored document (tamper evidence)
+    signed_terms = db.Column(db.Text, nullable=True)   # JSON of the terms as they were when signed; they can't change after
     # Multi-tenancy: denormalised from property for fast scoped queries
     org_id          = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at      = db.Column(db.DateTime, default=datetime.utcnow)

@@ -13,6 +13,14 @@ from extensions import db
 from models import (User, Lease, RentInvoice, AccessLog, PlateEntry, PlateRead, Notification)
 
 
+REFUSE_OVERDUE_KINDS = ("garage", "amenity")
+
+
+def refuses_overdue(gate):
+    return bool(getattr(gate, "deny_overdue", False)) and getattr(gate, "kind", "entrance") in REFUSE_OVERDUE_KINDS \
+        and getattr(gate, "deny_overdue_ack_at", None) is not None
+
+
 def norm_plate(p):
     return "".join(ch for ch in str(p or "").upper() if ch.isalnum())
 
@@ -27,6 +35,7 @@ class Decision:
     granted: bool = False
     blocked: object = None
     reason: str = ""
+    overdue: object = None          # the tenant whose rent is overdue (alert only, unless the gate refuses them)
 
 
 def _scope(q, model, gate, admin):
@@ -34,9 +43,9 @@ def _scope(q, model, gate, admin):
     global hardware key see everything, as before)."""
     if gate is not None:
         return q.filter(model.property_id == gate.property_id) if hasattr(model, "property_id") else q
-    if admin is not None and admin.role != "platform_admin":
-        return q.filter(model.org_id == admin.org_id)
-    return q
+    if admin is not None:
+        return q if admin.role == "platform_admin" else q.filter(model.org_id == admin.org_id)
+    return q.filter(False)          # no gate and no admin: nothing (there is no global hardware key)
 
 
 def _active(entry):
@@ -60,6 +69,8 @@ def decide(plate, gate=None, admin=None):
         q = q.filter(User.org_id == gate.org_id)
     elif admin is not None and admin.role != "platform_admin":
         q = q.filter(User.org_id == admin.org_id)
+    elif admin is None:
+        q = q.filter(False)
     matches = [u for u in q.all() if norm_plate(u.plate) == plate]
     if len(matches) > 1:
         return Decision("denied - ambiguous plate", {"access": "denied", "reason": "Plate is registered more than once"}, 409,
@@ -76,8 +87,14 @@ def decide(plate, gate=None, admin=None):
         cutoff = date.today() - timedelta(days=grace)
         if RentInvoice.query.filter(RentInvoice.tenant_id == user.id, RentInvoice.is_paid.is_(False),
                                     RentInvoice.due_date < cutoff).count():
-            return Decision("denied - unpaid rent", {"access": "denied", "reason": "Unpaid rent"}, 200,
-                            who=user.name, org=user.org_id, reason="Unpaid rent")
+            # Overdue rent: by default the landlord is alerted and it is logged, but the tenant gets in. Only a garage or
+            # amenity gate where the landlord switched refusal on (confirming their lease allows it) turns them away.
+            # Never a residential entrance: locking someone out of their home for non-payment is illegal in New York.
+            if gate is not None and refuses_overdue(gate):
+                return Decision("denied - unpaid rent", {"access": "denied", "reason": "Unpaid rent"}, 200,
+                                who=user.name, org=user.org_id, reason="Unpaid rent (gate refuses overdue tenants)", overdue=user)
+            return Decision("granted", {"access": "granted", "user_id": user.id, "note": "Rent overdue: landlord alerted"}, 200,
+                            who=user.name, org=user.org_id, granted=True, reason="Tenant (rent overdue: alert only)", overdue=user)
         return Decision("granted", {"access": "granted", "user_id": user.id}, 200, who=user.name, org=user.org_id,
                         granted=True, reason="Tenant")
 
@@ -101,10 +118,36 @@ def _notify_blocked(d, plate, gate):
                                     body=f"Blocked plate {plate} ({d.who}) was read at {where}.", created_at=datetime.utcnow()))
 
 
+def min_confidence():
+    return __import__("platform_config").get_float("LPR_MIN_CONFIDENCE")
+
+
+def _notify_overdue(d, gate):
+    """Tell the landlord (once a day per tenant) that a tenant with overdue rent came through a gate."""
+    from decorators import ADMIN_ROLES
+    t = d.overdue
+    title = f"Overdue tenant at gate: {t.name}"
+    since = datetime.utcnow() - timedelta(hours=20)
+    where = gate.name if gate else "a gate"
+    for admin in User.query.filter(User.org_id == t.org_id, User.role.in_(list(ADMIN_ROLES))).all():
+        if Notification.query.filter(Notification.user_id == admin.id, Notification.title == title,
+                                     Notification.created_at >= since).first():
+            continue
+        what = "was refused (this gate refuses overdue tenants)" if not d.granted else "was let in"
+        db.session.add(Notification(user_id=admin.id, title=title, type="alert", is_read=False, created_at=datetime.utcnow(),
+                                    body=f"{t.name} has overdue rent and {what} at {where}."))
+
+
 def process_plate(plate, gate=None, admin=None, *, confidence=None, camera=None, image_url=None, record_read=False):
-    """Decide, trigger the door if allowed, log everything. Returns (body, http_code)."""
+    """Decide, trigger the door if allowed, log everything. Returns (body, http_code).
+    A hardware read (gate set) without a confidence, or below the minimum, never opens anything."""
     plate_n = norm_plate(plate)
-    d = decide(plate, gate, admin)
+    if gate is not None and plate_n and (confidence is None or confidence < min_confidence()):
+        why = "No confidence score" if confidence is None else "Low confidence read"
+        d = Decision("denied - " + why.lower(), {"access": "denied", "reason": why, "opened": False}, 200,
+                     org=gate.org_id, reason=why)
+    else:
+        d = decide(plate, gate, admin)
     body, code = dict(d.body), d.code
     opened = None
 
@@ -131,5 +174,7 @@ def process_plate(plate, gate=None, admin=None, *, confidence=None, camera=None,
                                  reason=d.reason, opened=opened))
     if d.blocked is not None:
         _notify_blocked(d, plate_n, gate)
+    if d.overdue is not None:
+        _notify_overdue(d, gate)
     db.session.commit()
     return body, code

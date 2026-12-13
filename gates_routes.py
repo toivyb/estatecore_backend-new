@@ -51,7 +51,16 @@ def gate_dict(g, **extra):
             "name": g.name, "controller_type": g.controller_type, "auto_open": bool(g.auto_open),
             "unlock_url": cfg.get("url"), "panel": cfg.get("panel"), "door": cfg.get("door"),
             "pulse_seconds": cfg.get("pulse_seconds"), "key_prefix": g.key_prefix, "is_active": bool(g.is_active),
-            "last_seen": g.last_seen.isoformat() + "Z" if g.last_seen else None, **extra}
+            "last_seen": g.last_seen.isoformat() + "Z" if g.last_seen else None,
+            "kind": g.kind or "entrance", "deny_overdue": bool(g.deny_overdue),
+            "deny_overdue_ack_at": g.deny_overdue_ack_at.isoformat() + "Z" if g.deny_overdue_ack_at else None, **extra}
+
+
+GATE_KINDS = ("entrance", "garage", "amenity")
+OVERDUE_WARNING = ("Refusing entry for unpaid rent is only allowed here for a garage or amenity gate, never a door or gate "
+                   "residents need to get home: locking a residential tenant out for non-payment is illegal in New York "
+                   "(and many other places). Only switch this on if your lease or parking/amenity agreement allows it. "
+                   "Every switch and every refusal is logged. Have your own lawyer confirm this for your leases.")
 
 
 def _config_from(data, old=None):
@@ -140,8 +149,11 @@ def create_gate():
         err = _check_url(cfg.get("url"))
         if err:
             return jsonify({"error": err}), 400
+    kind = data.get("kind") or "entrance"
+    if kind not in GATE_KINDS:
+        return jsonify({"error": "kind must be entrance, garage or amenity"}), 400
     key = _new_key()
-    g = Gate(org_id=prop.org_id, property_id=prop.id, name=name[:120], controller_type=ctype,
+    g = Gate(org_id=prop.org_id, property_id=prop.id, name=name[:120], controller_type=ctype, kind=kind, deny_overdue=False,
              config_encrypted=encrypt_config(cfg) if cfg else None, auto_open=bool(data.get("auto_open")),
              key_hash=hash_key(key), key_prefix=key[:8], is_active=True)
     db.session.add(g)
@@ -179,6 +191,31 @@ def update_gate(gid):
             return jsonify({"error": err}), 400
     if "auto_open" in data:
         g.auto_open = bool(data["auto_open"])
+    from audit import audit
+    if "kind" in data:
+        if data["kind"] not in GATE_KINDS:
+            db.session.rollback()
+            return jsonify({"error": "kind must be entrance, garage or amenity"}), 400
+        g.kind = data["kind"]
+    if "deny_overdue" in data:
+        want = bool(data["deny_overdue"])
+        if want:
+            if (g.kind or "entrance") not in ("garage", "amenity"):
+                db.session.rollback()
+                return jsonify({"error": "Only a garage or amenity gate can refuse tenants with overdue rent, never an entrance.",
+                                "code": "OVERDUE_DENIAL_NOT_ALLOWED", "warning": OVERDUE_WARNING}), 400
+            if data.get("confirm_agreement_allows") is not True:
+                db.session.rollback()
+                return jsonify({"error": "Confirm that your lease/agreement allows refusing access for unpaid rent.",
+                                "code": "CONFIRMATION_REQUIRED", "warning": OVERDUE_WARNING}), 428
+            g.deny_overdue, g.deny_overdue_ack_at, g.deny_overdue_ack_by = True, datetime.utcnow(), user.id
+            audit(user, "gate.overdue_denial_on", "gate", g.id, kind=g.kind)
+        elif g.deny_overdue:
+            g.deny_overdue = False
+            audit(user, "gate.overdue_denial_off", "gate", g.id)
+    if (g.kind or "entrance") not in ("garage", "amenity") and g.deny_overdue:
+        g.deny_overdue = False                       # an entrance can never keep refusal on
+        audit(user, "gate.overdue_denial_off", "gate", g.id, why="gate is an entrance")
     if "is_active" in data:
         g.is_active = bool(data["is_active"])
     extra = {}

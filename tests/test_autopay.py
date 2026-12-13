@@ -53,6 +53,9 @@ def stripe_ready(app, world, monkeypatch):
         f.charges.append(k)
         return {"id": f"pi_{len(f.charges)}", "status": f.status}
     monkeypatch.setattr(A.stripe.PaymentIntent, "create", staticmethod(create))
+    # what Stripe already has for this customer (the app looks before charging, in case an answer was lost)
+    monkeypatch.setattr(A.stripe.PaymentIntent, "list", staticmethod(lambda **k: {"data": [
+        {"id": f"pi_{i + 1}", "status": f.status, "amount": c["amount"], "metadata": c["metadata"]} for i, c in enumerate(f.charges)]}))
     return f
 
 

@@ -59,7 +59,8 @@ def upgrade():
 
     # Emit counts so the operator can confirm in the migration log.
     for table in ("user", "property", "lease", "rent_invoice"):
-        result = conn.execute(text(f"SELECT COUNT(*) FROM {'\"user\"' if table == 'user' else table} WHERE org_id = :oid"), {"oid": default_org_id})
+        quoted = '"user"' if table == "user" else table          # (no backslash inside the f-string: Python 3.11)
+        result = conn.execute(text(f"SELECT COUNT(*) FROM {quoted} WHERE org_id = :oid"), {"oid": default_org_id})
         count = result.fetchone()[0]
         print(f"  {table}: {count} rows assigned to org {default_org_id} ('{('Default' if not row else 'existing')}')")
 

@@ -10,13 +10,13 @@ with an on-site camera connector (`connector/`). A separate web frontend lives i
 |---|---|
 | Auth (JWT), roles, per-organisation data isolation | Implemented, covered by tests |
 | Properties, tenants, leases, invoices, maintenance (with photos) | Implemented |
-| Rent payments: Stripe checkout + webhook, tenant cash/bank claims confirmed by an admin | Implemented, tested (not run against live Stripe) |
+| Rent payments: each client's own Stripe account (Connect, Stripe-managed risk) + platform fee; card checkout, saved card/bank autopay; cash/cheque/bank recorded by staff only | Implemented, tested (not run against live Stripe) |
 | Dashboard, reports (CSV/PDF), notifications, broadcasts | Implemented |
 | HOA: members, dues, assessments, violations/fines, notices/meetings, architectural requests | Implemented. Dues are recorded by an admin; no online HOA card payment yet |
 | Camera events: connector push API, severity rules, admin notifications, offline detection | Implemented and tested server-side. Connector adapters (Hikvision, webhook, RTSP) are **not validated against real devices** |
 | AI: rent-delay classifier, maintenance forecast, billing anomalies | Real scikit-learn models, trained on your data, only activated if they beat a baseline. Needs history (150+ resolved invoices etc.) |
 | AI: lease score, asset health, utility forecast, renewal | Rule-based scoring, not machine learning |
-| Gate access / LPR | Plate check + OpenALPR cloud API (paid third party) |
+| Gate access / LPR | Plate check per gate (each reader has its own key). Reads without a confidence never open. Overdue rent: alert + log by default; refusal only on garage/amenity gates the landlord opts in. The on-site connector does **not** pulse Hartmann doors yet (pilot only) |
 
 ## Not done / known limits
 
@@ -25,6 +25,10 @@ with an on-site camera connector (`connector/`). A separate web frontend lives i
 - Utility forecast has no data source in this repo.
 - Load, penetration and real-device testing have not been done. Treat as pre-production until you have run it with real data.
 - Demo-credential files were removed from the working tree, but they remain in git history. Rotate any credential that was ever used outside a throwaway database, and create your first admin with `scripts/create_super_admin.py` (password from env/prompt, 12+ characters).
+
+## Requirements
+
+Python 3.11 or newer (CI runs 3.11 and 3.12), Node 20+ for the app build.
 
 ## Run locally
 

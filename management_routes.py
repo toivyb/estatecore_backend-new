@@ -432,37 +432,57 @@ def tenant_record_payment(tid):
     if method not in ("cash", "bank_transfer", "cheque", "check"):
         return jsonify({"error": "method must be cash, bank_transfer or cheque"}), 400
 
-    from payments.stripe_routes import remaining_due
+    from payments.stripe_routes import remaining_due, pending_debits, ach_pending_response
+    from audit import audit
+    force = data.get("force") is True          # staff confirmed they want to record it although a bank debit is clearing
     q = org_scope(RentInvoice.query, RentInvoice, user).filter_by(tenant_id=tid, is_paid=False)
     if data.get("invoice_id"):
         invoice = q.filter_by(id=data["invoice_id"]).first()
         if not invoice:
             return jsonify({"error": "That invoice was not found or is already paid"}), 404
+        pend_total, _ = pending_debits(invoice)
+        if pend_total > 0 and not force:
+            return ach_pending_response(invoice, pend_total)
         record, total = apply_offline_payment(invoice, amount, method)
+        if pend_total > 0:
+            audit(user, "payment.recorded_during_ach", "rent_invoice", invoice.id, org_id=invoice.org_id, pending=pend_total)
+            db.session.commit()
         return jsonify({"message": "Payment recorded", "payment_id": record.id, "invoice_id": invoice.id,
                         "invoice_paid": invoice.is_paid, "total_paid": round(total, 2),
                         "applied": [{"invoice_id": invoice.id, "description": invoice.description or "Rent", "amount": amount}],
                         "remaining": round(max(float(invoice.amount_due) - total, 0), 2)}), 201
 
     # No bill chosen: pay the open bills oldest first (e.g. deposit, then first month's rent), each up to what is owed.
-    applied, left, last = [], amount, None
+    # Plan first, then record: nothing is saved if the payment has to be refused.
+    plan, left, last, held = [], amount, None, 0.0
     for inv in q.order_by(RentInvoice.due_date.asc(), RentInvoice.id.asc()).all():
         if left <= 0.004:
             break
-        part = round(min(remaining_due(inv), left), 2)
+        pend_total, _ = pending_debits(inv)       # money already on its way from the bank isn't owed twice
+        held += pend_total
+        part = round(min(remaining_due(inv) - (0 if force else pend_total), left), 2)
         if part <= 0:
             continue
+        plan.append((inv, part))
+        left = round(left - part, 2)
+    if left > 0.004 and held > 0 and not force:
+        return jsonify({"error": f"${held:,.2f} of what this tenant owes is a bank payment that is still clearing. Record at most "
+                                 f"${amount - left:,.2f} now, or wait for it to settle.", "code": "ACH_PENDING", "pending_amount": held}), 409
+    from models import Lease
+    lease = (Lease.query.filter(Lease.tenant_id == tid, Lease.status.in_(["active", "pending_signature"]))
+             .order_by(Lease.id.desc()).first())
+    if left > 0.004 and not lease and not plan:
+        return jsonify({"error": "This tenant has no lease yet. Assign them to a unit first, then record the payment."}), 400
+    applied = []
+    for inv, part in plan:
         last, _ = apply_offline_payment(inv, part, method)
         applied.append({"invoice_id": inv.id, "description": inv.description or "Rent", "amount": part})
-        left = round(left - part, 2)
+    if held > 0 and force:
+        audit(user, "payment.recorded_during_ach", "tenant", tid, org_id=tenant_row.org_id, pending=held)
+        db.session.commit()
     if left > 0.004:
         # Nothing (more) is billed, e.g. the lease is still waiting for its signature or the tenant paid ahead.
         # Take the money anyway on its own line, so it shows in their history and the reports.
-        from models import Lease
-        lease = (Lease.query.filter(Lease.tenant_id == tid, Lease.status.in_(["active", "pending_signature"]))
-                 .order_by(Lease.id.desc()).first())
-        if not lease and not applied:
-            return jsonify({"error": "This tenant has no lease yet. Assign them to a unit first, then record the payment."}), 400
         prop_id = lease.property_id if lease else RentInvoice.query.get(applied[-1]["invoice_id"]).property_id
         extra = RentInvoice(tenant_id=tid, property_id=prop_id, amount_due=left, due_date=date.today(),
                             org_id=(lease.org_id if lease else None) or tenant_row.org_id, kind="other",
@@ -677,11 +697,8 @@ def _maint_scoped(rid):
     user = get_current_user()
     req  = MaintenanceRequest.query.get_or_404(rid)
     if user.role != "platform_admin":
-        if not user.org_id:
-            abort(404)  # unassigned admin cannot access any maintenance request
-        prop = Property.query.get(req.property_id)
-        if not prop or prop.org_id != user.org_id:
-            abort(404)
+        from decorators import require_property_access
+        require_property_access(user, req.property_id)   # org + a manager's property limits; org-less admins see nothing
     return req
 
 
@@ -793,7 +810,8 @@ def create_invoice():
 
     # Verify tenant belongs to same org
     tenant = User.query.get(tenant_id)
-    if not tenant or (user.role != "platform_admin" and tenant.org_id != user.org_id):
+    from decorators import same_org
+    if not tenant or tenant.role != "tenant" or not same_org(user, tenant.org_id):
         return jsonify({"error": "Tenant not found in your organisation"}), 404
 
     prop = org_scope(Property.query, Property, user).filter_by(id=property_id).first()
@@ -897,10 +915,9 @@ def confirm_payment(pid):
     if pay.status != "pending":
         return jsonify({"error": f"Payment is already '{pay.status}'"}), 400
 
-    # Check org scope via invoice
-    if user.role != "platform_admin" and user.org_id:
-        inv_check = org_scope(RentInvoice.query, RentInvoice, user).filter_by(id=pay.invoice_id).first()
-        if not inv_check:
+    # Org scope via the invoice. Deny by default: no invoice in the caller's scope (or no org at all) = not found.
+    if user.role != "platform_admin":
+        if not pay.invoice_id or not org_scope(RentInvoice.query, RentInvoice, user).filter_by(id=pay.invoice_id).first():
             abort(404)
 
     data   = request.get_json() or {}
@@ -966,13 +983,11 @@ def upload_maintenance_photo(rid):
     """
     req = MaintenanceRequest.query.get_or_404(rid)
 
-    # Org scope via property
+    # Scope via the property (organisation + a manager's property limits). Deny by default, also for org-less logins.
     user = get_current_user()
-    if user.role != "platform_admin" and user.org_id:
-        from models import Property as _Prop
-        prop = _Prop.query.filter_by(id=req.property_id, org_id=user.org_id).first()
-        if not prop:
-            abort(404)
+    if user.role != "platform_admin":
+        from decorators import require_property_access
+        require_property_access(user, req.property_id)
 
     if "photo" not in request.files:
         return jsonify({"error": "No 'photo' file in request"}), 400

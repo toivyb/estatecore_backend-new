@@ -29,7 +29,7 @@ def _confidence_pct(c):
 @plates_bp.route("/lpr/read", methods=["POST"])
 def lpr_read():
     """Body: {plate, confidence?, camera?, image_url?}. Header: X-Gate-Key (the gate this camera watches).
-    Reads below LPR_MIN_CONFIDENCE (default 70%) are logged but never open anything."""
+    Reads without a confidence, or below the minimum (Server settings, default 70%), are logged but never open anything."""
     gate = _gate_from_key()
     if not gate:
         return jsonify({"access": "denied", "reason": "Unauthorized"}), 401
@@ -37,14 +37,7 @@ def lpr_read():
     plate = norm_plate(data.get("plate"))
     if not plate:
         return jsonify({"access": "denied", "reason": "Plate missing"}), 400
-    pct = _confidence_pct(data.get("confidence"))
-    minimum = float(os.environ.get("LPR_MIN_CONFIDENCE", "70"))
-    if pct is not None and pct < minimum:
-        db.session.add(PlateRead(org_id=gate.org_id, property_id=gate.property_id, gate_id=gate.id, plate=plate,
-                                 confidence=pct, camera=(data.get("camera") or "")[:120] or None,
-                                 decision="denied", reason="Low confidence", opened=False))
-        db.session.commit()
-        return jsonify({"access": "denied", "reason": "Low confidence read", "opened": False}), 200
+    pct = _confidence_pct(data.get("confidence"))      # missing or too low: logged, never opens (see process_plate)
     body, code = process_plate(plate, gate=gate, confidence=pct, camera=data.get("camera"), image_url=data.get("image_url"),
                                record_read=True)
     return jsonify(body), code

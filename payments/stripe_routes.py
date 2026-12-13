@@ -35,6 +35,38 @@ def remaining_due(invoice):
     return round(max(float(invoice.amount_due) - confirmed_paid(invoice), 0.0), 2)
 
 
+def pending_debits(invoice):
+    """Bank (ACH) debits on this invoice that are still settling: (total, [records])."""
+    recs = PaymentRecord.query.filter(PaymentRecord.invoice_id == invoice.id, PaymentRecord.status == "pending",
+                                      PaymentRecord.method.like("stripe%")).all()
+    return round(sum(r.amount_paid or 0 for r in recs), 2), recs
+
+
+def ach_pending_response(invoice, total):
+    return jsonify({"error": f"A ${total:,.2f} bank payment for this bill is still clearing (it takes a few business days). "
+                             "Taking another payment now could charge the tenant twice.",
+                    "code": "ACH_PENDING", "pending_amount": total}), 409
+
+
+def refresh_paid(invoice):
+    invoice.is_paid = confirmed_paid(invoice) + 0.005 >= float(invoice.amount_due)
+
+
+def flag_overpaid(invoice, org=None):
+    """After a payment lands: if the bill is now paid more than once over, tell the landlord (refund or keep as credit)."""
+    over = round(confirmed_paid(invoice) - float(invoice.amount_due), 2)
+    if over > 0.004:
+        from models import Organization
+        org = org or (Organization.query.get(invoice.org_id) if invoice.org_id else None)
+        if org:
+            _notify_org_admins(org, "Bill paid twice",
+                               f"Invoice #{invoice.id} has now been paid ${over:,.2f} more than it was for (for example a cash payment "
+                               "recorded while a bank debit was clearing). Refund the tenant or keep it as credit.")
+        from audit import audit
+        audit(None, "payment.overpaid", "rent_invoice", invoice.id, org_id=invoice.org_id, over=over)
+    return over
+
+
 def _admin_org():
     """(user, org) for an org admin, or (None, error-response)."""
     from models import Organization
@@ -185,6 +217,10 @@ def create_checkout_session():
         return jsonify({"error": "Online payments are not enabled for this property manager yet",
                         "code": "CONNECT_NOT_READY"}), 409
 
+    pend_total, _ = pending_debits(invoice)
+    if pend_total > 0:
+        return ach_pending_response(invoice, pend_total)
+
     base_url = __import__("platform_config").base_url()
     owed = remaining_due(invoice)
     if owed <= 0.004:                       # fully covered by cash/earlier payments but not yet flagged paid
@@ -277,7 +313,8 @@ def stripe_connect_webhook():
             if org:
                 _apply_account(org, obj)
                 db.session.commit()
-        elif etype in ("checkout.session.completed", "payment_intent.succeeded", "payment_intent.payment_failed", "mandate.updated", "payment_method.detached") \
+        elif etype in ("checkout.session.completed", "payment_intent.succeeded", "payment_intent.processing",
+                       "payment_intent.payment_failed", "mandate.updated", "payment_method.detached") \
                 and __import__("autopay_routes").handle_connect_event(etype, obj, account_id):
             pass
         elif etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
@@ -290,6 +327,8 @@ def stripe_connect_webhook():
             _handle_refund(obj, account_id)
         elif etype == "charge.dispute.created":
             _handle_dispute(obj, account_id)
+        elif etype == "charge.dispute.closed":
+            _handle_dispute_closed(obj, account_id)
     except Exception:
         db.session.rollback()
         current_app.logger.exception("Connect webhook handler failed")
@@ -353,11 +392,50 @@ def _handle_dispute(dispute, account_id):
     if not invoice:
         current_app.logger.warning("Dispute %s could not be matched to an invoice: needs manual review", dispute.get("id"))
         return
-    for p in PaymentRecord.query.filter_by(invoice_id=invoice.id, method="stripe").all():
-        p.status = "disputed"
-    invoice.is_paid = False
+    recs = _disputed_records(dispute, invoice)
+    for p in recs:
+        p.status = "disputed"            # no longer counted as collected; the balance re-opens
+    db.session.flush()
+    refresh_paid(invoice)
+    amount = int(dispute.get("amount") or 0) / 100
+    from audit import audit
+    audit(None, "payment.disputed", "rent_invoice", invoice.id, org_id=org.id, amount=amount, records=[p.id for p in recs])
     _notify_org_admins(org, "Payment dispute opened",
-                       f"A tenant disputed the card payment for invoice #{invoice.id}. Respond in your Stripe dashboard before the deadline.")
+                       f"A tenant disputed a ${amount:,.2f} payment on invoice #{invoice.id}. It no longer counts as collected and the "
+                       "balance is open again until the dispute is settled. Respond in your Stripe dashboard before the deadline.")
+    db.session.commit()
+
+
+def _disputed_records(dispute, invoice):
+    """The payment(s) the dispute is about: by PaymentIntent, else the matching Stripe payment by amount."""
+    pi = dispute.get("payment_intent")
+    recs = PaymentRecord.query.filter_by(invoice_id=invoice.id, stripe_ref=pi).all() if pi else []
+    if not recs:
+        cents = int(dispute.get("amount") or 0)
+        cands = [p for p in PaymentRecord.query.filter(PaymentRecord.invoice_id == invoice.id, PaymentRecord.method.like("stripe%"),
+                                                       PaymentRecord.status.in_(["confirmed", "disputed"]))
+                 .order_by(PaymentRecord.id.desc()).all() if p.method != "stripe_refund"]
+        same = [p for p in cands if int(round((p.amount_paid or 0) * 100)) == cents]
+        recs = same[:1] if same else ([] if cents else cands)     # no amount given: every Stripe payment on the bill
+    return recs
+
+
+def _handle_dispute_closed(dispute, account_id):
+    """Won: the money stays with the landlord, so the payment counts again. Lost: it stays reversed."""
+    invoice, org = _invoice_for_charge({"id": dispute.get("charge"), "payment_intent": dispute.get("payment_intent"),
+                                        "metadata": dispute.get("metadata")}, account_id)
+    if not invoice:
+        return
+    won = dispute.get("status") == "won"
+    for p in _disputed_records(dispute, invoice):
+        if p.status == "disputed":
+            p.status = "confirmed" if won else "disputed_lost"
+    db.session.flush()
+    refresh_paid(invoice)
+    from audit import audit
+    audit(None, "payment.dispute_closed", "rent_invoice", invoice.id, org_id=org.id, outcome=dispute.get("status"))
+    _notify_org_admins(org, "Dispute " + ("won" if won else "closed"),
+                       f"The dispute on invoice #{invoice.id} was {'won: the payment counts again' if won else 'lost: the money went back to the tenant and the balance stays open'}.")
     db.session.commit()
 
 
@@ -399,6 +477,7 @@ def _handle_payment_success(session, account_id):
         amount_paid=amount_total_cents / 100,
         method="stripe",
         status="confirmed",
+        stripe_ref=(session.get("payment_intent") or None),
     ))
     if sid:
         db.session.add(ExternalRef(org_id=org.id, provider="stripe", entity="checkout", external_id=sid, local_id=invoice.id))
@@ -476,8 +555,14 @@ def record_cash_payment():
         return blocked
     if invoice.is_paid:
         return jsonify({"error": "Invoice is already paid"}), 409
+    pend_total, _ = pending_debits(invoice)
+    if pend_total > 0 and data.get("force") is not True:
+        return ach_pending_response(invoice, pend_total)
 
     record, total = apply_offline_payment(invoice, amount_paid, data.get("method", "cash"))
+    if pend_total > 0:
+        from audit import audit
+        audit(caller, "payment.recorded_during_ach", "rent_invoice", invoice.id, org_id=invoice.org_id, pending=pend_total)
 
     return jsonify({"message": "Payment recorded", "payment_id": record.id,
                     "invoice_paid": invoice.is_paid, "total_paid": round(total, 2),

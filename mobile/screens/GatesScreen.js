@@ -53,6 +53,18 @@ export default function GatesScreen() {
     if (type !== 'manual') list.push({ key: 'auto_open', label: 'Open automatically when a plate is approved', type: 'custom', render: (val, set) => (
       <Chips options={[{ key: 'no', label: 'No' }, { key: 'yes', label: 'Yes' }]} value={val || 'no'} onChange={set} />
     ) });
+    list.push({ key: 'kind', label: 'What is it?', type: 'custom', render: (val, set) => (
+      <Chips options={[{ key: 'entrance', label: 'Entrance (residents\' way home)' }, { key: 'garage', label: 'Garage / parking' }, { key: 'amenity', label: 'Amenity (gym, pool…)' }]} value={val || 'entrance'} onChange={set} />
+    ) });
+    const kind = v.kind || 'entrance';
+    list.push({ key: 'deny_overdue', label: 'Tenants with overdue rent', type: 'custom', render: (val, set) => (
+      kind === 'entrance'
+        ? <Text style={{ color: '#94a3b8', fontSize: 12, lineHeight: 17 }}>Always let in. You get an alert and it is logged. An entrance can never refuse residents for unpaid rent (illegal in New York).</Text>
+        : <View>
+            <Chips options={[{ key: 'alert', label: 'Let in + alert me (default)' }, { key: 'refuse', label: 'Refuse' }]} value={val || 'alert'} onChange={set} />
+            {val === 'refuse' ? <Text style={{ color: '#f59e0b', fontSize: 12, lineHeight: 17, marginTop: 6 }}>Only if your lease or parking/amenity agreement allows it. Never use this for a door or gate residents need to get home. Every switch and every refusal is logged. Have your own lawyer confirm it for your leases. You'll be asked to confirm when you save.</Text> : null}
+          </View>
+    ) });
     return list;
   };
 
@@ -87,21 +99,35 @@ export default function GatesScreen() {
         title={edit ? `Edit ${g0.name}` : 'Add gate or door'}
         submitLabel={edit ? 'Save' : 'Add'}
         initialValues={edit
-          ? { name: g0.name, controller_type: g0.controller_type, panel: g0.panel || '', door: g0.door || '', pulse_seconds: g0.pulse_seconds ? String(g0.pulse_seconds) : '', unlock_url: g0.unlock_url || '', auto_open: g0.auto_open ? 'yes' : 'no' }
-          : { controller_type: 'hartmann', auto_open: 'no' }}
+          ? { name: g0.name, controller_type: g0.controller_type, panel: g0.panel || '', door: g0.door || '', pulse_seconds: g0.pulse_seconds ? String(g0.pulse_seconds) : '', unlock_url: g0.unlock_url || '', auto_open: g0.auto_open ? 'yes' : 'no', kind: g0.kind || 'entrance', deny_overdue: g0.deny_overdue ? 'refuse' : 'alert' }
+          : { controller_type: 'hartmann', auto_open: 'no', kind: 'entrance', deny_overdue: 'alert' }}
         fields={fields}
         onClose={() => setForm(null)}
         onSubmit={async (v) => {
+          const kind = v.kind || 'entrance';
+          const refuse = kind !== 'entrance' && v.deny_overdue === 'refuse';
           const body = {
             name: v.name, controller_type: v.controller_type || 'hartmann', auto_open: v.auto_open === 'yes',
-            panel: v.panel || '', door: v.door || '', unlock_url: v.unlock_url || '',
+            panel: v.panel || '', door: v.door || '', unlock_url: v.unlock_url || '', kind,
             ...(v.pulse_seconds ? { pulse_seconds: parseInt(v.pulse_seconds, 10) } : {}),
           };
+          const askRefusal = () => new Promise(res => {
+            const msg = 'Refuse tenants with overdue rent at this ' + kind + '?\n\nI confirm my lease / parking or amenity agreement allows refusing access for unpaid rent, and this is not a way residents need to get home.';
+            if (typeof window !== 'undefined' && window.confirm) return res(window.confirm(msg));
+            Alert.alert('Refuse overdue tenants?', msg, [{ text: 'Cancel', onPress: () => res(false) }, { text: 'I confirm', onPress: () => res(true) }]);
+          });
+          let gateId = edit ? g0.id : null;
           if (edit) { await gateService.update(g0.id, body); }
           else {
             if (!v.property_id) throw new Error('Choose the property this gate belongs to');
             const r = await gateService.create({ ...body, property_id: v.property_id });
+            gateId = r.id;
             setNewKey(r.api_key);
+          }
+          if (refuse !== !!(edit && g0.deny_overdue)) {
+            if (refuse) {
+              if (await askRefusal()) await gateService.update(gateId, { deny_overdue: true, confirm_agreement_allows: true });
+            } else await gateService.update(gateId, { deny_overdue: false });
           }
           await load();
         }}

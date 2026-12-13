@@ -11,6 +11,7 @@ from calendar import monthrange
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 
 from extensions import db
 from models import Lease, RentInvoice, Notification, PaymentRecord
@@ -60,10 +61,16 @@ def generate_monthly_invoices(month=None, org_id=None, tenant_id=None):
         # Billed after the due date (e.g. the server was off): give the tenant a few days instead of a bill
         # that is late, and fined, the moment it appears.
         bill_due = due if today <= due or month != today.replace(day=1) else min(today + timedelta(days=LATE_BILL_DAYS), last)
-        db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id,
-                                   amount_due=float(lease.monthly_rent), due_date=bill_due, is_paid=False,
-                                   org_id=lease.org_id, kind="rent", lease_id=lease.id,
-                                   description=f"Rent {month:%B %Y}"))
+        try:
+            with db.session.begin_nested():       # the database refuses a second bill for this lease + month
+                db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id,
+                                           amount_due=float(lease.monthly_rent), due_date=bill_due, is_paid=False,
+                                           org_id=lease.org_id, kind="rent", lease_id=lease.id, period=f"{month:%Y-%m}",
+                                           description=f"Rent {month:%B %Y}"))
+                db.session.flush()
+        except IntegrityError:                     # another run billed it at the same moment
+            out["skipped_existing"] += 1
+            continue
         db.session.add(Notification(user_id=lease.tenant_id, title="Rent invoice", type="info", is_read=False,
                                     body=f"Your rent of ${lease.monthly_rent:.2f} is due {bill_due.isoformat()}.",
                                     created_at=datetime.utcnow()))
@@ -93,9 +100,14 @@ def add_move_in_charges(lease):
             amount = 0
         if amount <= 0 or RentInvoice.query.filter_by(lease_id=lease.id, kind=kind).first():
             continue
-        db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id, amount_due=amount,
-                                   due_date=today, is_paid=False, org_id=lease.org_id, kind=kind,
-                                   description=label, lease_id=lease.id))
+        try:
+            with db.session.begin_nested():
+                db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id, amount_due=amount,
+                                           due_date=today, is_paid=False, org_id=lease.org_id, kind=kind, period="move-in",
+                                           description=label, lease_id=lease.id))
+                db.session.flush()
+        except IntegrityError:
+            continue
         made.append(f"{label} ${amount:,.2f}")
     if made:
         db.session.add(Notification(user_id=lease.tenant_id, title="Due at signing", type="payment", is_read=False,

@@ -24,24 +24,35 @@ def test_add_gate_to_property_and_per_gate_key_scopes_decisions(client, world, a
     assert client.post("/gates", json={"property_id": world["B"]["prop"], "name": "x"}, headers=h).status_code == 400
     # the gate's own key can ask about plates; a wrong key can't
     dev = {"X-Gate-Key": g["api_key"]}
-    # make tenant A's invoice badly overdue (past the grace days) -> denied, but the gate is recognised
+    # make tenant A's invoice badly overdue (past the grace days): an entrance still lets them in, and alerts the landlord
     from extensions import db
     import models as M
     M.RentInvoice.query.filter_by(tenant_id=A["tenant"]).update({"due_date": date.today() - timedelta(days=30)})
     db.session.commit()
-    r = client.post("/access/check", json={"plate": "abc-123"}, headers=dev)
+    r = client.post("/access/check", json={"plate": "abc-123", "confidence": 95}, headers=dev)
+    assert r.status_code == 200 and r.get_json()["access"] == "granted" and "overdue" in r.get_json()["note"]
+    assert M.Notification.query.filter(M.Notification.user_id == A["admin"], M.Notification.title.like("Overdue tenant at gate%")).count() == 1
+    # an entrance can never be set to refuse; a garage can, once the landlord confirms the agreement allows it
+    assert client.patch(f"/gates/{g['id']}", json={"deny_overdue": True, "confirm_agreement_allows": True}, headers=h).status_code == 400
+    assert client.patch(f"/gates/{g['id']}", json={"kind": "garage", "deny_overdue": True}, headers=h).status_code == 428
+    assert client.patch(f"/gates/{g['id']}", json={"kind": "garage", "deny_overdue": True, "confirm_agreement_allows": True}, headers=h).status_code == 200
+    r = client.post("/access/check", json={"plate": "abc-123", "confidence": 95}, headers=dev)
     assert r.status_code == 200 and r.get_json()["access"] == "denied" and r.get_json()["reason"] == "Unpaid rent"
-    assert client.post("/access/check", json={"plate": "ABC123"}, headers={"X-Gate-Key": "gk_wrong"}).status_code == 401
+    assert M.AuditEvent.query.filter_by(action="gate.overdue_denial_on").count() == 1
+    assert client.post("/access/check", json={"plate": "ABC123", "confidence": 95}, headers={"X-Gate-Key": "gk_wrong"}).status_code == 401
     # pay it, and the same gate now grants; the log records gate + property
     M.RentInvoice.query.filter_by(tenant_id=A["tenant"]).update({"is_paid": True})
     db.session.commit()
-    assert client.post("/access/check", json={"plate": "ABC123"}, headers=dev).get_json()["access"] == "granted"
+    assert client.post("/access/check", json={"plate": "ABC123", "confidence": 95}, headers=dev).get_json()["access"] == "granted"
+    # a read without a confidence never opens anything
+    r = client.post("/access/check", json={"plate": "ABC123"}, headers=dev)
+    assert r.get_json()["access"] == "denied" and r.get_json()["reason"] == "No confidence score"
     log = client.get(f"/access-logs?property_id={A['prop']}", headers=h).get_json()[0]
     assert log["door"] == "Main gate" and log["gate_id"] == g["id"] and log["property_id"] == A["prop"]
     # a gate at ANOTHER property never admits this tenant (no lease there)
     p2 = client.post("/properties", json={"name": "Other", "units": 1}, headers=h).get_json()["id"]
     g2 = client.post("/gates", json={"property_id": p2, "name": "Other gate"}, headers=h).get_json()
-    r = client.post("/access/check", json={"plate": "ABC123"}, headers={"X-Gate-Key": g2["api_key"]})
+    r = client.post("/access/check", json={"plate": "ABC123", "confidence": 95}, headers={"X-Gate-Key": g2["api_key"]})
     assert r.get_json()["access"] == "denied" and r.get_json()["reason"] == "No active lease"
 
 

@@ -30,6 +30,19 @@ def _check_admin():
     return user
 
 
+SIGNED_FIELDS = ("monthly_rent", "deposit_amount", "unit_number", "end_date", "start_date", "property_id", "tenant_id")
+
+
+def signed_terms_snapshot(lease):
+    import json
+    return json.dumps({"tenant_id": lease.tenant_id, "property_id": lease.property_id, "unit_number": lease.unit_number,
+                       "monthly_rent": float(lease.monthly_rent or 0), "deposit_amount": float(lease.deposit_amount or 0),
+                       "start_date": lease.start_date.isoformat() if lease.start_date else None,
+                       "end_date": lease.end_date.isoformat() if lease.end_date else None,
+                       "signed_at": lease.signed_at.isoformat() if lease.signed_at else None,
+                       "document_sha256": lease.signed_doc_sha256}, sort_keys=True)
+
+
 def _serialize(lease):
     tenant = User.query.get(lease.tenant_id)
     prop   = Property.query.get(lease.property_id)
@@ -49,6 +62,8 @@ def _serialize(lease):
         "status":       lease.status or ("active" if lease.is_active else "ended"),
         "signed":       bool(lease.signed_doc_path),
         "signed_at":    lease.signed_at.isoformat() if lease.signed_at else None,
+        "terms_locked": bool(lease.signed_doc_path),
+        "signed_terms": __import__("json").loads(lease.signed_terms) if lease.signed_terms else None,
         "notes":        lease.notes,
         "created_at":   lease.created_at.isoformat(),
     }
@@ -164,6 +179,28 @@ def update_lease(lid):
     lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
     data  = request.get_json() or {}
 
+    # Terms that were signed can't change: an amendment is a new lease that gets signed again.
+    if lease.signed_doc_path:
+        def _differs(k):
+            cur = getattr(lease, k)
+            new = data[k]
+            if k in ("end_date", "start_date"):
+                return (cur.isoformat() if cur else None) != (new or None)
+            if k in ("monthly_rent", "deposit_amount"):
+                try:
+                    return round(float(cur or 0), 2) != round(float(new or 0), 2)
+                except (TypeError, ValueError):
+                    return True
+            return str(cur or "") != str(new or "")
+        changed = [k for k in SIGNED_FIELDS if k in data and _differs(k)]
+        if changed:
+            from audit import audit
+            audit(user, "lease.signed_terms_change_refused", "lease", lease.id, fields=changed)
+            db.session.commit()
+            return jsonify({"error": "These terms were signed, so they can't be changed. To change rent, deposit, unit or dates, "
+                                     "create a new lease with the new terms and upload it signed (it replaces this one).",
+                            "code": "SIGNED_TERMS_LOCKED", "fields": changed}), 409
+    before = {k: str(getattr(lease, k)) for k in ("monthly_rent", "deposit_amount", "unit_number", "end_date")}
     if "monthly_rent"   in data: lease.monthly_rent   = data["monthly_rent"]
     if "deposit_amount" in data: lease.deposit_amount = data["deposit_amount"]
     if lease.status == "pending_signature" and ("monthly_rent" in data or "deposit_amount" in data):
@@ -190,6 +227,10 @@ def update_lease(lid):
         elif not data["is_active"] and lease.is_active:
             lease.is_active, lease.status = False, "ended"
 
+    after = {k: str(getattr(lease, k)) for k in before}
+    if after != before:
+        from audit import audit
+        audit(user, "lease.terms_changed", "lease", lease.id, before=before, after=after)
     db.session.commit()
     return jsonify(_serialize(lease))
 
@@ -273,6 +314,7 @@ def upload_lease_document(lid):
     lease.signed_at, lease.signed_by = datetime.utcnow(), user.id
     from audit import audit
     audit(user, "lease.document_filed", "lease", lease.id, sha256=lease.signed_doc_sha256, bytes=len(data))
+    lease.signed_terms = signed_terms_snapshot(lease)    # the terms as signed, kept with the document's fingerprint
     if lease.status == "pending_signature":
         activate_lease(lease, user)
     db.session.commit()

@@ -95,6 +95,14 @@ def db_session_query_tenants(property_ids):
                                                     Lease.status.in_(["active", "pending_signature"]))
 
 
+def same_org(user, org_id):
+    """True only when the record belongs to the caller's own organisation (the platform admin sees all).
+    Deny by default: a caller without an organisation, or a record without one, never matches."""
+    if user.role == "platform_admin":
+        return True
+    return user.org_id is not None and org_id is not None and org_id == user.org_id
+
+
 def require_property_access(user, property_id):
     """404 unless this user may see that property (used where code fetches a property by id directly)."""
     from flask import abort

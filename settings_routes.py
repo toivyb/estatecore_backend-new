@@ -36,7 +36,8 @@ def _view(org_id):
                      "webhook_urls": platform_config.view()["webhooks"],
                      "connect_webhook_events": ["checkout.session.completed", "checkout.session.async_payment_succeeded",
                                                 "checkout.session.async_payment_failed", "account.updated", "charge.refunded",
-                                                "charge.dispute.created", "payment_intent.succeeded", "payment_intent.payment_failed",
+                                                "charge.dispute.created", "charge.dispute.closed", "payment_intent.succeeded",
+                                                "payment_intent.processing", "payment_intent.payment_failed",
                                                 "mandate.updated", "payment_method.detached"]},
     }
 

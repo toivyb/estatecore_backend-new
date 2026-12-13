@@ -15,22 +15,15 @@ def _norm_plate(p):
 
 
 def _gate_caller():
-    """('hardware', None) with a valid GATE_API_KEY header, ('admin', user) with an admin JWT, else None.
-    Fails closed: with no GATE_API_KEY configured, hardware callers are always refused."""
-    import hmac
+    """('gate', gate) with a gate's own device key (X-Gate-Key: gk_...), ('admin', user) with an admin JWT, else None.
+    There is no shared/global hardware key any more: every reader acts only for its own gate and property."""
     from flask_jwt_extended import verify_jwt_in_request
     from decorators import get_current_user, ADMIN_ROLES
-    expected = __import__("platform_config").get("GATE_API_KEY") or ""
     supplied = request.headers.get("X-Gate-Key", "")
-    if supplied.startswith("gk_"):                       # a specific gate's own key: acts for that gate/property only
-        from gates_routes import hash_key
-        from models import Gate
-        gate = Gate.query.filter_by(key_hash=hash_key(supplied), is_active=True).first()
-        if gate:
-            gate.last_seen = datetime.utcnow()
-            return "gate", gate
-    if expected and supplied and hmac.compare_digest(expected.encode(), supplied.encode()):
-        return "hardware", None
+    if supplied:
+        from gates_routes import _gate_from_key
+        gate = _gate_from_key()
+        return ("gate", gate) if gate else None          # a wrong or retired device key never falls through to anything else
     try:
         verify_jwt_in_request(optional=True)
         user = get_current_user()
@@ -57,8 +50,9 @@ def access_check():
     gate = who_obj if kind == "gate" else None
 
     from access_logic import process_plate
+    from plates_routes import _confidence_pct
     data = request.get_json(silent=True) or {}
-    body, code = process_plate(data.get("plate"), gate=gate, admin=admin)
+    body, code = process_plate(data.get("plate"), gate=gate, admin=admin, confidence=_confidence_pct(data.get("confidence")))
     return jsonify(body), code
 
 

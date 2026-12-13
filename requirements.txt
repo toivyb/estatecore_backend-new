@@ -51,3 +51,4 @@ tzdata==2025.2
 # ── Optional object storage (set S3_BUCKET) ───────────────────────────────────
 boto3==1.35.36
 cryptography==50.0.1
+waitress==3.0.2
