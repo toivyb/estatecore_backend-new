@@ -11,7 +11,7 @@ const BHOST = process.env.BACKEND_PROXY_HOST || '127.0.0.1';
 const BPORT = Number(process.env.BACKEND_PROXY_PORT || 5000);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.json': 'application/json', '.css': 'text/css',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.woff': 'font/woff',
-  '.woff2': 'font/woff2', '.map': 'application/json' };
+  '.woff2': 'font/woff2', '.map': 'application/json', '.webmanifest': 'application/manifest+json' };
 
 http.createServer((req, res) => {
   const url = (req.url || '/').split('#')[0];
@@ -33,7 +33,7 @@ http.createServer((req, res) => {
       if (e) { res.writeHead(503, { 'Content-Type': 'text/plain' }); return res.end('App is still building, try again in a minute.'); }
       const ext = path.extname(file).toLowerCase();
       res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': file.endsWith('index.html') ? 'no-cache' : 'public, max-age=3600' });
+        'Cache-Control': /(index\.html|sw\.js|manifest\.webmanifest)$/.test(file) ? 'no-cache' : 'public, max-age=3600' });
       res.end(buf);
     });
   });
