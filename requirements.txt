@@ -1,6 +1,6 @@
 # ── Core Framework ────────────────────────────────────────────────────────────
-Flask==3.0.3
-Werkzeug==3.0.3
+Flask==3.1.3
+Werkzeug==3.1.9
 
 # ── Database ──────────────────────────────────────────────────────────────────
 Flask-SQLAlchemy==3.1.1
@@ -10,10 +10,10 @@ SQLAlchemy==2.0.36
 
 # ── Authentication ────────────────────────────────────────────────────────────
 Flask-JWT-Extended==4.6.0
-PyJWT==2.8.0
+PyJWT==2.15.0
 
 # ── Security / Middleware ─────────────────────────────────────────────────────
-Flask-CORS==4.0.0
+Flask-CORS==6.0.0
 Flask-Limiter==3.8.0
 redis==5.1.1              # Flask-Limiter backend (falls back to memory if unavailable)
 
@@ -28,7 +28,7 @@ stripe==11.2.0
 
 # ── PDFs ─────────────────────────────────────────────────────────────────────
 reportlab==4.2.5
-fpdf2==2.8.1
+fpdf2==2.8.8
 
 # ── AI / ML ───────────────────────────────────────────────────────────────────
 scikit-learn==1.5.2
@@ -43,11 +43,11 @@ sentry-sdk[flask]==2.18.0
 Flask-Mail==0.10.0
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
-python-dotenv==1.0.1
-requests==2.32.3
-Pillow==11.0.0            # image handling for LPR uploads
-tzdata
+python-dotenv==1.2.2
+requests==2.33.0
+Pillow==13.0.0            # image handling for LPR uploads
+tzdata==2025.2
 
 # ── Optional object storage (set S3_BUCKET) ───────────────────────────────────
 boto3==1.35.36
-cryptography>=42
+cryptography==50.0.1
