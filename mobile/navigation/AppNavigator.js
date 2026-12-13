@@ -22,6 +22,8 @@ import LeasesScreen          from '../screens/LeasesScreen';
 import ReportsScreen         from '../screens/ReportsScreen';
 
 // ── AI Insight screens ────────────────────────────────────────────────────────
+import HOAScreen              from '../screens/HOAScreen';
+import SecurityScreen         from '../screens/SecurityScreen';
 import AIInsightsScreen      from '../screens/AIInsightsScreen';
 import PropertyInsightScreen from '../screens/PropertyInsightScreen';
 import TenantInsightScreen   from '../screens/TenantInsightScreen';
@@ -88,6 +90,9 @@ export default function AppNavigator() {
           component={ReportsScreen}
           options={{ title: 'Reports & Exports', headerShown: true }}
         />
+
+        <Stack.Screen name="HOA"      component={HOAScreen}      options={{ headerShown: false }} />
+        <Stack.Screen name="Security" component={SecurityScreen} options={{ headerShown: false }} />
 
         {/* ── AI Insight screens ──────────────────────────────────────────── */}
         <Stack.Screen

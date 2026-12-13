@@ -13,10 +13,7 @@ auth_bp = Blueprint("auth", __name__)
 
 @auth_bp.route("/auth/login", methods=["POST"])
 def login():
-    # Rate limit: 10 login attempts per minute per IP
-    limiter = current_app.extensions.get("limiter")
-    if limiter:
-        limiter.limit("10 per minute")(lambda: None)()
+    # Rate limiting (10/min per IP) is applied to this view in create_app().
     data = request.get_json() or {}
     email = data.get("email", "").strip()
     password = data.get("password", "")

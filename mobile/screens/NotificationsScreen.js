@@ -15,6 +15,8 @@ const TYPE_ICON = {
   maintenance:  '🔧',
   payment:      '💳',
   announcement: '📢',
+  hoa:          '🏘️',
+  camera:       '🎥',
   info:         'ℹ️',
 };
 

@@ -46,3 +46,4 @@ Flask-Mail==0.10.0
 python-dotenv==1.0.1
 requests==2.32.3
 Pillow==11.0.0            # image handling for LPR uploads
+tzdata

@@ -238,3 +238,164 @@ class Lease(db.Model):
 
     def __repr__(self):
         return f"<Lease tenant={self.tenant_id} prop={self.property_id} unit={self.unit_number}>"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# HOA module (all rows carry org_id; property = the community/association)
+# ─────────────────────────────────────────────────────────────────────────────
+class HOAMember(db.Model):
+    """Links a user (homeowner) to a property/community and their unit."""
+    __tablename__ = "hoa_member"
+    id          = db.Column(db.Integer, primary_key=True)
+    org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    user_id     = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    unit_number = db.Column(db.String(50))
+    is_active   = db.Column(db.Boolean, default=True)
+    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint("property_id", "user_id", name="uq_hoa_member"),)
+
+    user     = db.relationship("User")
+    property = db.relationship("Property")
+
+
+class HOADues(db.Model):
+    """A recurring dues schedule for a community (e.g. $250 monthly)."""
+    __tablename__ = "hoa_dues"
+    id          = db.Column(db.Integer, primary_key=True)
+    org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    name        = db.Column(db.String(120), nullable=False)
+    amount      = db.Column(db.Float, nullable=False)
+    frequency   = db.Column(db.String(20), default="monthly")   # monthly | quarterly | annual | one_time
+    is_active   = db.Column(db.Boolean, default=True)
+    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class HOAAssessment(db.Model):
+    """One charge to one member (generated from a dues schedule, or an ad-hoc fine)."""
+    __tablename__ = "hoa_assessment"
+    id          = db.Column(db.Integer, primary_key=True)
+    org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    member_id   = db.Column(db.Integer, db.ForeignKey("hoa_member.id"), nullable=False, index=True)
+    dues_id     = db.Column(db.Integer, db.ForeignKey("hoa_dues.id"), nullable=True)
+    violation_id = db.Column(db.Integer, db.ForeignKey("hoa_violation.id"), nullable=True)
+    description = db.Column(db.String(255))
+    amount      = db.Column(db.Float, nullable=False)
+    amount_paid = db.Column(db.Float, default=0.0)
+    due_date    = db.Column(db.Date, nullable=False)
+    period      = db.Column(db.String(20))   # e.g. "2026-12" — with dues_id+member_id makes generation idempotent
+    is_paid     = db.Column(db.Boolean, default=False)
+    paid_at     = db.Column(db.DateTime, nullable=True)
+    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint("dues_id", "member_id", "period", name="uq_hoa_assessment_period"),)
+
+    member = db.relationship("HOAMember")
+
+
+class HOAViolation(db.Model):
+    __tablename__ = "hoa_violation"
+    id          = db.Column(db.Integer, primary_key=True)
+    org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    member_id   = db.Column(db.Integer, db.ForeignKey("hoa_member.id"), nullable=False, index=True)
+    category    = db.Column(db.String(80), nullable=False)       # parking, noise, trash, landscaping, ...
+    description = db.Column(db.Text)
+    status      = db.Column(db.String(20), default="open")       # open | warning | fined | resolved | dismissed
+    fine_amount = db.Column(db.Float, default=0.0)
+    photo_url   = db.Column(db.String(500))
+    created_by  = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
+    resolved_at = db.Column(db.DateTime, nullable=True)
+
+    member = db.relationship("HOAMember")
+
+
+class HOAAnnouncement(db.Model):
+    """Notice or meeting for a community."""
+    __tablename__ = "hoa_announcement"
+    id          = db.Column(db.Integer, primary_key=True)
+    org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    kind        = db.Column(db.String(20), default="notice")     # notice | meeting
+    title       = db.Column(db.String(200), nullable=False)
+    body        = db.Column(db.Text)
+    meeting_at  = db.Column(db.DateTime, nullable=True)
+    location    = db.Column(db.String(200))
+    created_by  = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class HOARequest(db.Model):
+    """Homeowner architectural / modification request needing board approval."""
+    __tablename__ = "hoa_request"
+    id          = db.Column(db.Integer, primary_key=True)
+    org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    member_id   = db.Column(db.Integer, db.ForeignKey("hoa_member.id"), nullable=False, index=True)
+    title       = db.Column(db.String(200), nullable=False)
+    description = db.Column(db.Text)
+    status      = db.Column(db.String(20), default="pending")    # pending | approved | denied
+    decision_note = db.Column(db.Text)
+    decided_by  = db.Column(db.Integer, db.ForeignKey("user.id"))
+    decided_at  = db.Column(db.DateTime, nullable=True)
+    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
+
+    member = db.relationship("HOAMember")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Camera integration: on-site connectors push events; nothing here stores video.
+# ─────────────────────────────────────────────────────────────────────────────
+class Connector(db.Model):
+    """An on-site agent at a client location. Authenticates with a hashed API key."""
+    __tablename__ = "connector"
+    id          = db.Column(db.Integer, primary_key=True)
+    org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    name        = db.Column(db.String(120), nullable=False)
+    key_hash    = db.Column(db.String(64), unique=True, nullable=False, index=True)  # sha256 of the key
+    key_prefix  = db.Column(db.String(12))                                          # shown in UI to identify
+    is_active   = db.Column(db.Boolean, default=True)
+    last_seen   = db.Column(db.DateTime, nullable=True)
+    created_at  = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class Camera(db.Model):
+    __tablename__ = "camera"
+    id           = db.Column(db.Integer, primary_key=True)
+    org_id       = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id  = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    connector_id = db.Column(db.Integer, db.ForeignKey("connector.id"), nullable=True)
+    external_id  = db.Column(db.String(120), nullable=False)    # id the connector uses (channel, MAC, name)
+    name         = db.Column(db.String(120), nullable=False)
+    location     = db.Column(db.String(200))                    # "Lobby", "Package room", "Garage entrance"
+    zone_type    = db.Column(db.String(30), default="general")  # general | package_area | entrance | perimeter
+    is_active    = db.Column(db.Boolean, default=True)
+    is_offline   = db.Column(db.Boolean, default=False)
+    last_seen    = db.Column(db.DateTime, nullable=True)
+    created_at   = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint("property_id", "external_id", name="uq_camera_external"),)
+
+
+class CameraEvent(db.Model):
+    __tablename__ = "camera_event"
+    id           = db.Column(db.Integer, primary_key=True)
+    org_id       = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id  = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    camera_id    = db.Column(db.Integer, db.ForeignKey("camera.id"), nullable=True, index=True)
+    connector_id = db.Column(db.Integer, db.ForeignKey("connector.id"), nullable=True)
+    kind         = db.Column(db.String(30), nullable=False, index=True)
+    # person | vehicle | motion | intrusion | package_left | package_removed | tamper | offline | online | other
+    severity     = db.Column(db.String(10), default="low")   # low | medium | high
+    confidence   = db.Column(db.Float, nullable=True)
+    snapshot_url = db.Column(db.String(500))
+    clip_url     = db.Column(db.String(500))
+    summary      = db.Column(db.String(255))
+    occurred_at  = db.Column(db.DateTime, nullable=False, index=True)
+    received_at  = db.Column(db.DateTime, default=datetime.utcnow)
+    status       = db.Column(db.String(20), default="new")   # new | acknowledged | dismissed
+    reviewed_by  = db.Column(db.Integer, db.ForeignKey("user.id"))
+    dedupe_key   = db.Column(db.String(120))
+    __table_args__ = (db.UniqueConstraint("connector_id", "dedupe_key", name="uq_camera_event_dedupe"),)

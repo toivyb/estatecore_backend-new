@@ -151,3 +151,33 @@ export const aiService = {
   portfolioLeakage: () => apiClient.get('/ai/portfolio/leakage'),
   dashboard:        () => apiClient.get('/ai/dashboard'),
 };
+
+// ══════════════════════════════════════════════
+// HOA SERVICE  (admin endpoints + member self-service)
+// ══════════════════════════════════════════════
+export const hoaService = {
+  members:        (propertyId) => apiClient.get(`/hoa/members${propertyId ? `?property_id=${propertyId}` : ''}`),
+  assessments:    (status)     => apiClient.get(`/hoa/assessments${status ? `?status=${status}` : ''}`),
+  recordPayment:  (id, amount) => apiClient.post(`/hoa/assessments/${id}/pay`, { amount_paid: amount }),
+  delinquency:    ()           => apiClient.get('/hoa/delinquency'),
+  violations:     (status)     => apiClient.get(`/hoa/violations${status ? `?status=${status}` : ''}`),
+  updateViolation:(id, data)   => apiClient.patch(`/hoa/violations/${id}`, data),
+  announcements:  ()           => apiClient.get('/hoa/announcements'),
+  requests:       (status)     => apiClient.get(`/hoa/requests${status ? `?status=${status}` : ''}`),
+  decideRequest:  (id, status, note) => apiClient.patch(`/hoa/requests/${id}`, { status, note }),
+  mySummary:      ()           => apiClient.get('/hoa/my/summary'),
+  submitRequest:  (data)       => apiClient.post('/hoa/my/requests', data),
+};
+
+// ══════════════════════════════════════════════
+// SECURITY / CAMERA EVENTS
+// ══════════════════════════════════════════════
+export const securityService = {
+  summary: ()               => apiClient.get('/camera/summary'),
+  events:  (filters = {})   => {
+    const q = new URLSearchParams(filters).toString();
+    return apiClient.get(`/camera/events${q ? '?' + q : ''}`);
+  },
+  review:  (id, status)     => apiClient.patch(`/camera/events/${id}`, { status }),
+  cameras: ()               => apiClient.get('/camera/cameras'),
+};

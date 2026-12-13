@@ -1,166 +1,55 @@
-# 🏢 EstateCore - Property Management System
+# EstateCore
 
-A comprehensive property management solution with video management system (VMS) and access control, built with React frontend and Appwrite backend.
+Property management platform: Flask API (`estatecore_backend/`) + React Native mobile app (`mobile/`),
+with an on-site camera connector (`connector/`). A separate web frontend lives in `estatecore_frontend/`
+and an Appwrite experiment in `functions/` (not part of the Flask deployment described here).
 
----
+## What exists
 
-## 🚀 Quick Start - New Appwrite Deployment
+| Area | Status |
+|---|---|
+| Auth (JWT), roles, per-organisation data isolation | Implemented, covered by tests |
+| Properties, tenants, leases, invoices, maintenance (with photos) | Implemented |
+| Rent payments: Stripe checkout + webhook, tenant cash/bank claims confirmed by an admin | Implemented, tested (not run against live Stripe) |
+| Dashboard, reports (CSV/PDF), notifications, broadcasts | Implemented |
+| HOA: members, dues, assessments, violations/fines, notices/meetings, architectural requests | Implemented. Dues are recorded by an admin; no online HOA card payment yet |
+| Camera events: connector push API, severity rules, admin notifications, offline detection | Implemented and tested server-side. Connector adapters (Hikvision, webhook, RTSP) are **not validated against real devices** |
+| AI: rent-delay classifier, maintenance forecast, billing anomalies | Real scikit-learn models, trained on your data, only activated if they beat a baseline. Needs history (150+ resolved invoices etc.) |
+| AI: lease score, asset health, utility forecast, renewal | Rule-based scoring, not machine learning |
+| Gate access / LPR | Plate check + OpenALPR cloud API (paid third party) |
 
-### For Immediate Production Deployment:
+## Not done / known limits
+
+- No video storage or live view. Camera integration is event-only (snapshot + optional clip link).
+- Package-theft and break-in alerts are rules on top of camera events (see `camera_routes.classify`), not a vision model run by this server.
+- Utility forecast has no data source in this repo.
+- Load, penetration and real-device testing have not been done. Treat as pre-production until you have run it with real data.
+- Legacy files in the repo history contain demo credentials (e.g. `LOGIN_CREDENTIALS.txt`, `prefill_users.py`). Rotate any credential that was ever used in production, and remove these files.
+
+## Run locally
+
 ```bash
-# 1. Setup Appwrite backend
-npm run setup-appwrite
-
-# 2. Deploy Functions  
-npm run deploy-functions
-
-# 3. Deploy to Netlify (follow the guide)
-npm run deploy-netlify
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt            # add requirements-ai.txt only for the optional vision extras
+export FLASK_ENV=development
+flask --app wsgi db upgrade                # or let the dev server create tables
+python scripts/create_super_admin.py       # prompts for email + password (12+ chars)
+python wsgi.py
 ```
 
-### Manual Setup:
-Follow the detailed guide in `COMPLETE_SETUP_GUIDE.md`
+Tests: `pip install pytest && python -m pytest tests -q`
 
----
+## Production configuration (required env vars)
 
-## 📁 Modern Architecture (Recommended)
+`FLASK_ENV=production`, `SECRET_KEY`, `JWT_SECRET_KEY` (same value for any sub-service that validates tokens),
+`DATABASE_URL`, `CORS_ORIGINS`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`.
+Recommended: `REDIS_URL` (shared rate limits), `UPLOAD_FOLDER` + `UPLOAD_BASE_URL` (persistent storage for photos),
+`ML_MODEL_DIR` (persistent volume for trained models), `CAMERA_TZ` (default `America/New_York`),
+`SENTRY_DSN`. The app refuses to start in production without the secrets above.
 
-### Frontend (Netlify)
-- **Framework**: React 18 with Vite
-- **Backend**: Appwrite (Cloud)
-- **Authentication**: Appwrite Sessions
-- **Database**: Appwrite Collections
-- **Functions**: Appwrite Functions
+Run migrations on deploy: `flask --app wsgi db upgrade` (migration `0003` assigns all legacy rows to a
+default organisation; split them across orgs afterwards if you host several).
 
-### Legacy Flask Backend
-The original Flask backend has been replaced with Appwrite for better scalability and maintenance.
+## Camera integration
 
----
-
-## Project Structure
-
-```
-estatecore_project/
-├── estatecore_backend/      # Python Flask backend application
-├── estatecore_frontend/     # React frontend application
-├── ai_modules/              # AI/ML modules for predictions
-├── scripts/                 # Utility scripts for setup and maintenance
-├── docs/                    # Project documentation
-├── deployment/              # Deployment configuration files
-├── tests/                   # Test files
-├── archive/                 # Archived legacy code
-├── utils/                   # Shared utility modules
-├── migrations/              # Database migration files
-├── instance/                # Flask instance configuration
-└── requirements.txt         # Python dependencies
-
-Optional:
-├── requirements-ai.txt      # AI/ML dependencies (install separately)
-```
-
-## Quick Start
-
-### Prerequisites
-- Python 3.8+
-- Node.js 16+
-- PostgreSQL 12+
-
-### Environment Setup
-
-1. **Copy environment template:**
-   ```bash
-   cp .env.example .env
-   ```
-
-2. **Edit .env with your configuration:**
-   - Set `SECRET_KEY` (minimum 16 characters)
-   - Set `DATABASE_URL` (PostgreSQL connection string)
-   - Configure other optional settings
-
-3. **Validate configuration:**
-   ```bash
-   python scripts/config_validator.py
-   ```
-
-### Backend Setup
-
-1. **Install dependencies:**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-2. **Install AI features (optional):**
-   ```bash
-   pip install -r requirements-ai.txt
-   ```
-
-3. **Initialize database:**
-   ```bash
-   python scripts/reset_db.py
-   python scripts/seed.py
-   ```
-
-4. **Run backend:**
-   ```bash
-   python main.py
-   ```
-
-### Frontend Setup
-
-1. **Navigate to frontend:**
-   ```bash
-   cd estatecore_frontend
-   ```
-
-2. **Install dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **Start development server:**
-   ```bash
-   npm run dev
-   ```
-
-## Features
-
-- **Property Management**: Comprehensive property and unit management
-- **Tenant Management**: Tenant profiles, lease tracking, communication
-- **Rent Collection**: Automated rent processing and payment tracking
-- **Maintenance**: Work order management and scheduling
-- **AI Features**: Lease scoring, maintenance forecasting, revenue analysis
-- **Access Control**: Digital access management and visitor passes
-- **Reporting**: Financial reports, analytics, and insights
-
-## Documentation
-
-See the `docs/` directory for detailed documentation:
-- [Installation Guide](docs/README-APPLY.txt)
-- [Issue Resolution Plan](docs/ISSUE_RESOLUTION_PLAN.txt)
-- [Found Issues Report](docs/FOUND_ISSUES.txt)
-
-## Security
-
-- All sensitive configuration is managed through environment variables
-- No hardcoded credentials in source code
-- Environment validation prevents startup with invalid configuration
-- Comprehensive security measures for production deployment
-
-## Development
-
-### Project Organization
-- `estatecore_backend/`: Main Flask application
-- `ai_modules/`: Standalone AI/ML modules
-- `scripts/`: Administrative and maintenance scripts
-- `utils/`: Shared utilities across components
-
-### Legacy Code
-Legacy code has been moved to `archive/legacy/` to maintain project history while keeping the main codebase clean.
-
-## License
-
-[Add your license information here]
-
-## Contributing
-
-[Add contribution guidelines here]
+See `docs/CAMERA_INTEGRATION.md`.

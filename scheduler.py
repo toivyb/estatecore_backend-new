@@ -49,5 +49,17 @@ def schedule_jobs(app=None):
     scheduler.add_job(lambda: safe_train("Revenue Model", train_revenue_model, app), "interval", days=30)
     scheduler.add_job(lambda: safe_train("Asset Health Model", train_asset_health_model, app), "interval", days=30)
 
+    def _offline_sweep():
+        from camera_routes import sweep_offline
+        with app.app_context():
+            try:
+                sweep_offline()
+            except Exception as e:
+                db.session.rollback()
+                print(f"camera offline sweep failed: {e}")
+
+    if app is not None:
+        scheduler.add_job(_offline_sweep, "interval", minutes=5)
+
     scheduler.start()
     print("ML scheduler started: models retrain every 30 days (only saved if they beat a baseline).")

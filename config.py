@@ -29,10 +29,13 @@ class Config:
             )
 
     # --- Database ---
-    _db_url = os.environ.get(
-        "DATABASE_URL",
-        "postgresql://estatecore_user:REMOVED-DEMO-PASSWORD@localhost:5432/estatecore_dev",
-    )
+    # No credentials in source. Production must set DATABASE_URL; development
+    # falls back to a local SQLite file.
+    _db_url = os.environ.get("DATABASE_URL")
+    if not _db_url:
+        if os.environ.get("FLASK_ENV", "development") != "development":
+            raise RuntimeError("DATABASE_URL environment variable must be set in production.")
+        _db_url = "sqlite:///estatecore_dev.db"
     # Render provides postgres:// but SQLAlchemy requires postgresql://
     if _db_url.startswith("postgres://"):
         _db_url = _db_url.replace("postgres://", "postgresql://", 1)
@@ -41,9 +44,11 @@ class Config:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
     # --- CORS ---
-    CORS_ORIGINS = os.environ.get(
+    CORS_ORIGINS = [o.strip() for o in os.environ.get(
         "CORS_ORIGINS", "http://localhost:3000,http://localhost:5173"
-    ).split(",")
+    ).split(",") if o.strip()]
+    if os.environ.get("FLASK_ENV", "development") != "development" and not os.environ.get("CORS_ORIGINS"):
+        raise RuntimeError("CORS_ORIGINS must be set in production (comma-separated allowed origins).")
 
     # --- Environment ---
     ENV = os.environ.get("FLASK_ENV", "development")

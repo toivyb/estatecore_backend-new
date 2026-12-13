@@ -1,0 +1,33 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: { python: ["3.9", "3.12"] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}", cache: pip }
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest tests -q
+  mobile-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Parse every mobile screen (catches syntax errors)
+        working-directory: mobile
+        run: |
+          npm install --no-save --no-audit --no-fund @babel/parser @babel/preset-react >/dev/null
+          node -e "
+          const p=require('@babel/parser'),fs=require('fs'),path=require('path');
+          let bad=0;
+          for (const d of ['screens','api','navigation']) for (const f of fs.readdirSync(d).filter(f=>f.endsWith('.js'))) {
+            try { p.parse(fs.readFileSync(path.join(d,f),'utf8'),{sourceType:'module',plugins:['jsx']}); }
+            catch(e){ console.error(d+'/'+f+': '+e.message); bad++; }
+          }
+          process.exit(bad?1:0)"

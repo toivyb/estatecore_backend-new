@@ -25,6 +25,9 @@ from models import (
 )
 from decorators import admin_required, get_current_user, org_scope, ADMIN_ROLES
 
+# Mobile status slugs -> stored values
+_STATUS_MAP = {"open": "Pending", "in_progress": "In Progress", "resolved": "Resolved", "cancelled": "Cancelled"}
+
 mgmt_bp = Blueprint("management", __name__)
 
 
@@ -435,12 +438,17 @@ def create_maintenance():
     if not tid or not prop_id:
         return jsonify({"error": "tenant_id and property_id are required"}), 400
 
-    # Verify the property belongs to the admin's org
-    prop = Property.query.get_or_404(prop_id)
-    if user.role != "super_admin" and user.org_id and prop.org_id != user.org_id:
-        abort(403)
+    # Property and tenant must both belong to the caller's org (org_scope denies unassigned admins too)
+    prop = org_scope(Property.query, Property, user).filter_by(id=prop_id).first()
+    if not prop:
+        abort(404)
+    tenant = org_scope(User.query, User, user).filter_by(id=tid, role="tenant").first()
+    if not tenant:
+        return jsonify({"error": "tenant not found"}), 404
 
-    status_raw = data.get("status", "Pending")
+    status_raw = _STATUS_MAP.get(str(data.get("status", "open")).lower(), data.get("status", "Pending"))
+    if status_raw not in ("Pending", "In Progress", "Resolved", "Cancelled"):
+        return jsonify({"error": "invalid status"}), 400
     req = MaintenanceRequest(
         tenant_id   = tid,
         property_id = prop_id,
@@ -537,7 +545,10 @@ def _maint_scoped(rid):
 
 
 def _status_slug(status):
-    """Convert DB status ('In Progress') → mobile slug ('in_progress')."""
+    """Stored value -> mobile slug ('Pending' -> 'open', 'In Progress' -> 'in_progress')."""
+    for slug, stored in _STATUS_MAP.items():
+        if (status or "").strip().lower() == stored.lower():
+            return slug
     return (status or "").lower().replace(" ", "_")
 
 

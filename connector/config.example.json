@@ -1,0 +1,10 @@
+{
+  "server_url": "https://api.your-estatecore-host.com",
+  "connector_key": "ec_REPLACE_WITH_KEY_FROM_POST_/camera/connectors",
+  "heartbeat_cameras": [],
+  "sources": [
+    {"type": "hikvision", "name": "garage-nvr", "host": "192.168.1.64", "user": "viewer", "password": "SET_ME"},
+    {"type": "webhook", "port": 8099, "token": "SET_A_RANDOM_TOKEN"},
+    {"type": "rtsp", "camera_id": "package-room", "url": "rtsp://user:pass@192.168.1.70/stream1", "detect_person": true, "cooldown_seconds": 60}
+  ]
+}

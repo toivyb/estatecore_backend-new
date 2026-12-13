@@ -60,6 +60,12 @@ def create_app(config_class=Config):
     # ── Blueprints ────────────────────────────────────────────────────────────
     _register_blueprints(app)
 
+    # Strict throttle on credential endpoints (decorating inside the route did nothing).
+    for endpoint in ("auth.login",):
+        view = app.view_functions.get(endpoint)
+        if view:
+            app.view_functions[endpoint] = limiter.limit("10 per minute")(view)
+
     # ── Health check (no auth — used by Render + load balancers) ──────────────
     @app.route("/health")
     def health():
@@ -198,6 +204,12 @@ def _register_blueprints(app):
     # Management CRUD: Properties, Tenants, Maintenance, Invoices
     from management_routes import mgmt_bp
     app.register_blueprint(mgmt_bp)
+
+    # HOA module and camera event ingestion
+    from hoa_routes import hoa_bp
+    app.register_blueprint(hoa_bp)
+    from camera_routes import camera_bp
+    app.register_blueprint(camera_bp)
 
     # Dashboard metrics (mobile dashboard screen)
     from dashboard_routes import dashboard_bp

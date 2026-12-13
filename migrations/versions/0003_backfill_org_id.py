@@ -33,21 +33,20 @@ def upgrade():
         default_org_id = row[0]
     else:
         # Insert a default organization and get the new id.
-        result = conn.execute(
-            text("INSERT INTO organization (name, created_at) VALUES ('Default', now()) RETURNING id")
-        )
-        default_org_id = result.fetchone()[0]
+        conn.execute(text("INSERT INTO organization (name, created_at) VALUES ('Default', CURRENT_TIMESTAMP)"))
+        default_org_id = conn.execute(text("SELECT id FROM organization WHERE name = 'Default' ORDER BY id DESC LIMIT 1")).fetchone()[0]
 
     # 2. Backfill every table that carries org_id.
     for table in ("user", "property", "lease", "rent_invoice"):
+        qt = '"user"' if table == "user" else table   # reserved word in PostgreSQL
         conn.execute(
-            text(f"UPDATE {table} SET org_id = :oid WHERE org_id IS NULL"),
+            text(f"UPDATE {qt} SET org_id = :oid WHERE org_id IS NULL"),
             {"oid": default_org_id},
         )
 
     # Emit counts so the operator can confirm in the migration log.
     for table in ("user", "property", "lease", "rent_invoice"):
-        result = conn.execute(text(f"SELECT COUNT(*) FROM {table} WHERE org_id = :oid"), {"oid": default_org_id})
+        result = conn.execute(text(f"SELECT COUNT(*) FROM {'\"user\"' if table == 'user' else table} WHERE org_id = :oid"), {"oid": default_org_id})
         count = result.fetchone()[0]
         print(f"  {table}: {count} rows assigned to org {default_org_id} ('{('Default' if not row else 'existing')}')")
 

@@ -1,0 +1,357 @@
+"""Camera event ingestion for on-site connectors, plus admin views.
+
+Video never reaches this server. An on-site connector (see connector/) watches the client's
+cameras / recorder, and pushes small events (kind, confidence, optional JPEG snapshot, optional
+clip URL). The server classifies severity and notifies the org's admins.
+
+Connector auth: header  X-Connector-Key: <key>  (sha256-hashed at rest, shown once at creation).
+"""
+import base64
+import binascii
+import hashlib
+import os
+import secrets
+import uuid
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from flask import Blueprint, jsonify, request, abort, g
+from flask_jwt_extended import jwt_required
+from sqlalchemy.exc import IntegrityError
+
+from extensions import db
+from models import Camera, CameraEvent, Connector, Notification, Property, User
+from decorators import admin_required, get_current_user, org_scope, ADMIN_ROLES
+
+camera_bp = Blueprint("camera", __name__, url_prefix="/camera")
+
+VALID_KINDS = {"person", "vehicle", "motion", "intrusion", "package_left", "package_removed",
+               "tamper", "offline", "online", "other"}
+ZONE_TYPES = {"general", "package_area", "entrance", "perimeter"}
+OFFLINE_AFTER = timedelta(minutes=10)
+MAX_SNAPSHOT_BYTES = 1_500_000
+TZ = ZoneInfo(os.environ.get("CAMERA_TZ", "America/New_York"))
+AFTER_START = int(os.environ.get("CAMERA_AFTER_HOURS_START", "22"))   # 22:00
+AFTER_END = int(os.environ.get("CAMERA_AFTER_HOURS_END", "6"))        # 06:00
+
+
+# ── severity rules (deterministic, documented; not ML) ───────────────────────
+def is_after_hours(ts_utc):
+    h = ts_utc.replace(tzinfo=ZoneInfo("UTC")).astimezone(TZ).hour
+    return h >= AFTER_START or h < AFTER_END
+
+
+def classify(kind, zone_type, occurred_at):
+    """Return (severity, summary)."""
+    after = is_after_hours(occurred_at)
+    if kind in ("intrusion", "tamper"):
+        return "high", f"{kind.title()} detected"
+    if kind == "package_removed":
+        return "high", "Package removed: possible theft, review the clip"
+    if kind == "person":
+        if after and zone_type in ("package_area", "entrance", "perimeter"):
+            return "high", f"Person in {zone_type.replace('_', ' ')} after hours"
+        if after:
+            return "medium", "Person detected after hours"
+        return "low", "Person detected"
+    if kind == "vehicle":
+        return ("medium", "Vehicle at perimeter after hours") if after and zone_type == "perimeter" else ("low", "Vehicle detected")
+    if kind == "offline":
+        return "medium", "Camera offline"
+    return "low", kind.replace("_", " ").capitalize()
+
+
+# ── connector auth ───────────────────────────────────────────────────────────
+def _hash(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def connector_required(fn):
+    from functools import wraps
+
+    @wraps(fn)
+    def wrapper(*a, **kw):
+        key = request.headers.get("X-Connector-Key", "")
+        c = Connector.query.filter_by(key_hash=_hash(key), is_active=True).first() if key else None
+        if not c:
+            return jsonify({"error": "Invalid connector key"}), 401
+        c.last_seen = datetime.utcnow()
+        g.connector = c
+        return fn(*a, **kw)
+    return wrapper
+
+
+def _camera_for(conn, external_id, name=None):
+    cam = Camera.query.filter_by(property_id=conn.property_id, external_id=external_id).first()
+    if not cam:
+        cam = Camera(org_id=conn.org_id, property_id=conn.property_id, connector_id=conn.id,
+                     external_id=external_id, name=(name or external_id)[:120])
+        db.session.add(cam)
+        db.session.flush()
+    return cam
+
+
+def _notify_admins(org_id, title, body):
+    q = User.query.filter(User.role.in_(ADMIN_ROLES))
+    q = q.filter(User.org_id == org_id) if org_id else q.filter(User.role == "super_admin")
+    for u in q.all():
+        db.session.add(Notification(user_id=u.id, title=title, body=body, type="camera",
+                                    is_read=False, created_at=datetime.utcnow()))
+
+
+def _save_snapshot(conn, b64):
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        abort(400, description="snapshot_b64 is not valid base64")
+    if len(raw) > MAX_SNAPSHOT_BYTES:
+        abort(413, description="snapshot too large (max 1.5 MB)")
+    if not raw.startswith(b"\xff\xd8\xff"):
+        abort(400, description="snapshot must be a JPEG")
+    root = os.environ.get("UPLOAD_FOLDER", os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads"))
+    folder = os.path.join(root, "camera", str(conn.org_id or 0))
+    os.makedirs(folder, exist_ok=True)
+    name = f"{uuid.uuid4().hex}.jpg"
+    with open(os.path.join(folder, name), "wb") as f:
+        f.write(raw)
+    base = os.environ.get("UPLOAD_BASE_URL", "").rstrip("/")
+    return f"{base}/uploads/camera/{conn.org_id or 0}/{name}"
+
+
+def _mark_online(cam, now):
+    """Returns True if the camera just came back."""
+    cam.last_seen = now
+    if cam.is_offline:
+        cam.is_offline = False
+        return True
+    return False
+
+
+# ── connector endpoints ──────────────────────────────────────────────────────
+@camera_bp.route("/events", methods=["POST"])
+@connector_required
+def ingest_event():
+    """
+    Body: { camera_id: "<external id>", camera_name?, kind, confidence?, occurred_at? (ISO UTC),
+            snapshot_b64? (JPEG), clip_url?, event_id? (connector-side id for dedupe) }
+    """
+    if (request.content_length or 0) > 3_000_000:
+        return jsonify({"error": "payload too large"}), 413
+    conn = g.connector
+    data = request.get_json(silent=True) or {}
+    kind = data.get("kind")
+    ext = data.get("camera_id")
+    if kind not in VALID_KINDS:
+        return jsonify({"error": f"kind must be one of {sorted(VALID_KINDS)}"}), 400
+    if not ext:
+        return jsonify({"error": "camera_id is required"}), 400
+    now = datetime.utcnow()
+    occurred = now
+    if data.get("occurred_at"):
+        try:
+            parsed = datetime.fromisoformat(data["occurred_at"].replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+            occurred = parsed
+        except ValueError:
+            return jsonify({"error": "occurred_at must be ISO 8601"}), 400
+        if occurred > now + timedelta(minutes=5):
+            occurred = now
+    conf = data.get("confidence")
+    if conf is not None:
+        try:
+            conf = max(0.0, min(1.0, float(conf)))
+        except (TypeError, ValueError):
+            return jsonify({"error": "confidence must be a number 0-1"}), 400
+
+    cam = _camera_for(conn, str(ext), data.get("camera_name"))
+    if not cam.is_active:
+        return jsonify({"status": "ignored", "reason": "camera disabled"}), 202
+    came_back = _mark_online(cam, now)
+    severity, summary = classify(kind, cam.zone_type or "general", occurred)
+
+    dedupe = str(data["event_id"])[:120] if data.get("event_id") else None
+    if dedupe and CameraEvent.query.filter_by(connector_id=conn.id, dedupe_key=dedupe).first():
+        return jsonify({"status": "duplicate"}), 200
+
+    ev = CameraEvent(org_id=conn.org_id, property_id=conn.property_id, camera_id=cam.id, connector_id=conn.id,
+                     kind=kind, severity=severity, confidence=conf, summary=summary, occurred_at=occurred,
+                     clip_url=(data.get("clip_url") or None), dedupe_key=dedupe)
+    if data.get("snapshot_b64"):
+        ev.snapshot_url = _save_snapshot(conn, data["snapshot_b64"])
+    db.session.add(ev)
+    try:
+        db.session.flush()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"status": "duplicate"}), 200
+    if severity in ("high", "medium"):
+        prop = Property.query.get(conn.property_id)
+        _notify_admins(conn.org_id, f"[{severity.upper()}] {summary}",
+                       f"{prop.name if prop else 'Property'} / {cam.name}" + (f" ({cam.location})" if cam.location else ""))
+    if came_back:
+        db.session.add(CameraEvent(org_id=conn.org_id, property_id=conn.property_id, camera_id=cam.id,
+                                   connector_id=conn.id, kind="online", severity="low",
+                                   summary="Camera back online", occurred_at=now))
+    db.session.commit()
+    return jsonify({"status": "stored", "id": ev.id, "severity": severity}), 201
+
+
+@camera_bp.route("/heartbeat", methods=["POST"])
+@connector_required
+def heartbeat():
+    """Body: { cameras: [ {camera_id, name?, online: bool} ] }. Keeps offline detection accurate."""
+    conn = g.connector
+    now = datetime.utcnow()
+    count = 0
+    for item in (request.get_json(silent=True) or {}).get("cameras", [])[:500]:
+        if not item.get("camera_id"):
+            continue
+        cam = _camera_for(conn, str(item["camera_id"]), item.get("name"))
+        if item.get("online", True):
+            if _mark_online(cam, now):
+                db.session.add(CameraEvent(org_id=conn.org_id, property_id=conn.property_id, camera_id=cam.id,
+                                           connector_id=conn.id, kind="online", severity="low",
+                                           summary="Camera back online", occurred_at=now))
+        count += 1
+    db.session.commit()
+    return jsonify({"status": "ok", "cameras": count})
+
+
+def sweep_offline(now=None):
+    """Flag cameras silent for OFFLINE_AFTER (run every few minutes by the scheduler)."""
+    now = now or datetime.utcnow()
+    cutoff = now - OFFLINE_AFTER
+    flagged = 0
+    for cam in Camera.query.filter(Camera.is_active == True, Camera.is_offline == False,  # noqa: E712
+                                   Camera.last_seen != None, Camera.last_seen < cutoff).all():  # noqa: E711
+        cam.is_offline = True
+        sev, summary = classify("offline", cam.zone_type or "general", now)
+        db.session.add(CameraEvent(org_id=cam.org_id, property_id=cam.property_id, camera_id=cam.id,
+                                   connector_id=cam.connector_id, kind="offline", severity=sev,
+                                   summary=summary, occurred_at=now))
+        _notify_admins(cam.org_id, "[MEDIUM] Camera offline", f"{cam.name} has not reported since {cam.last_seen:%H:%M} UTC")
+        flagged += 1
+    db.session.commit()
+    return flagged
+
+
+# ── admin endpoints ──────────────────────────────────────────────────────────
+def d_event(e):
+    return {"id": e.id, "property_id": e.property_id, "camera_id": e.camera_id, "kind": e.kind,
+            "severity": e.severity, "confidence": e.confidence, "summary": e.summary,
+            "snapshot_url": e.snapshot_url, "clip_url": e.clip_url, "status": e.status,
+            "occurred_at": e.occurred_at.isoformat() + "Z"}
+
+
+@camera_bp.route("/events", methods=["GET"])
+@jwt_required()
+@admin_required
+def list_events():
+    q = org_scope(CameraEvent.query, CameraEvent, get_current_user())
+    for field in ("severity", "status", "kind"):
+        if request.args.get(field):
+            q = q.filter(getattr(CameraEvent, field) == request.args[field])
+    if request.args.get("property_id"):
+        q = q.filter_by(property_id=request.args.get("property_id", type=int))
+    limit = min(request.args.get("limit", 100, type=int), 500)
+    return jsonify([d_event(e) for e in q.order_by(CameraEvent.occurred_at.desc()).limit(limit).all()])
+
+
+@camera_bp.route("/events/<int:eid>", methods=["PATCH"])
+@jwt_required()
+@admin_required
+def review_event(eid):
+    user = get_current_user()
+    e = org_scope(CameraEvent.query, CameraEvent, user).filter_by(id=eid).first() or abort(404)
+    status = (request.get_json() or {}).get("status")
+    if status not in ("acknowledged", "dismissed", "new"):
+        return jsonify({"error": "status must be acknowledged, dismissed or new"}), 400
+    e.status, e.reviewed_by = status, user.id
+    db.session.commit()
+    return jsonify(d_event(e))
+
+
+@camera_bp.route("/summary", methods=["GET"])
+@jwt_required()
+@admin_required
+def summary():
+    user = get_current_user()
+    since = datetime.utcnow() - timedelta(hours=24)
+    events = org_scope(CameraEvent.query, CameraEvent, user).filter(CameraEvent.occurred_at >= since).all()
+    cams = org_scope(Camera.query, Camera, user).filter_by(is_active=True).all()
+    return jsonify({
+        "last_24h": {"total": len(events),
+                     "high": sum(e.severity == "high" for e in events),
+                     "medium": sum(e.severity == "medium" for e in events),
+                     "unreviewed_high": sum(e.severity == "high" and e.status == "new" for e in events)},
+        "cameras": {"total": len(cams), "offline": sum(c.is_offline for c in cams)},
+    })
+
+
+@camera_bp.route("/cameras", methods=["GET"])
+@jwt_required()
+@admin_required
+def list_cameras():
+    q = org_scope(Camera.query, Camera, get_current_user())
+    return jsonify([{"id": c.id, "property_id": c.property_id, "external_id": c.external_id, "name": c.name,
+                     "location": c.location, "zone_type": c.zone_type, "is_active": c.is_active,
+                     "is_offline": c.is_offline,
+                     "last_seen": c.last_seen.isoformat() + "Z" if c.last_seen else None} for c in q.all()])
+
+
+@camera_bp.route("/cameras/<int:cid>", methods=["PATCH"])
+@jwt_required()
+@admin_required
+def update_camera(cid):
+    c = org_scope(Camera.query, Camera, get_current_user()).filter_by(id=cid).first() or abort(404)
+    data = request.get_json() or {}
+    if "zone_type" in data:
+        if data["zone_type"] not in ZONE_TYPES:
+            return jsonify({"error": f"zone_type must be one of {sorted(ZONE_TYPES)}"}), 400
+        c.zone_type = data["zone_type"]
+    for f in ("name", "location"):
+        if f in data:
+            setattr(c, f, (data[f] or "")[:200])
+    if "is_active" in data:
+        c.is_active = bool(data["is_active"])
+    db.session.commit()
+    return jsonify({"msg": "Updated"})
+
+
+@camera_bp.route("/connectors", methods=["GET"])
+@jwt_required()
+@admin_required
+def list_connectors():
+    q = org_scope(Connector.query, Connector, get_current_user())
+    return jsonify([{"id": c.id, "name": c.name, "property_id": c.property_id, "key_prefix": c.key_prefix,
+                     "is_active": c.is_active,
+                     "last_seen": c.last_seen.isoformat() + "Z" if c.last_seen else None} for c in q.all()])
+
+
+@camera_bp.route("/connectors", methods=["POST"])
+@jwt_required()
+@admin_required
+def create_connector():
+    """Returns the API key ONCE; only its hash is stored."""
+    user = get_current_user()
+    data = request.get_json() or {}
+    prop = org_scope(Property.query, Property, user).filter_by(id=data.get("property_id")).first() or abort(404)
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "name is required"}), 400
+    key = "ec_" + secrets.token_urlsafe(32)
+    c = Connector(org_id=prop.org_id, property_id=prop.id, name=name, key_hash=_hash(key), key_prefix=key[:8])
+    db.session.add(c)
+    db.session.commit()
+    return jsonify({"id": c.id, "api_key": key, "note": "Store this key now; it cannot be shown again."}), 201
+
+
+@camera_bp.route("/connectors/<int:cid>", methods=["DELETE"])
+@jwt_required()
+@admin_required
+def revoke_connector(cid):
+    c = org_scope(Connector.query, Connector, get_current_user()).filter_by(id=cid).first() or abort(404)
+    c.is_active = False
+    db.session.commit()
+    return jsonify({"msg": "Connector revoked"})
