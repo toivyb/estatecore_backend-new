@@ -19,7 +19,17 @@ class ApiClient {
   async request(method, endpoint, body = null) {
     authService.assertConfigured();
     let token = await authService.getValidToken();
-    let res = await this._send(method, endpoint, body, token);
+    let res;
+    // The backend restarts for a few seconds whenever new code is installed. Reads are retried
+    // (3s, 6s, 9s) so a restart never shows up as "Failed to fetch"; writes are never repeated.
+    const tries = method === 'GET' ? 4 : 1;
+    for (let i = 0; i < tries; i++) {
+      try { res = await this._send(method, endpoint, body, token); break; }
+      catch (e) {
+        if (i === tries - 1) throw new Error('Cannot reach the server right now. Check your connection and try again.');
+        await new Promise((r) => setTimeout(r, 3000 * (i + 1)));
+      }
+    }
 
     // Token rejected (revoked / clock skew): refresh once and retry, then give up.
     if (res.status === 401) {
