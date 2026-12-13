@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from extensions import db
 from sqlalchemy.exc import IntegrityError
 from models import RentInvoice, LateFeeCharge, Notification
+from money import money_round
 
 
 LATE_FEE_RATE = 0.05   # default 5 % of amount_due (Server settings → Rent rules can change it)
@@ -62,7 +63,7 @@ def apply_late_fees(app=None):
             if already:
                 continue
 
-            fee = max(round(inv.amount_due * rate, 2), minimum)
+            fee = max(money_round(inv.amount_due * rate), money_round(minimum))
 
             charge = LateFeeCharge(
                 invoice_id=inv.id,

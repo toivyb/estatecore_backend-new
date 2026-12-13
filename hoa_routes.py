@@ -14,6 +14,7 @@ from models import (User, Property, Notification, HOAMember, HOADues, HOAAssessm
                     HOAViolation, HOAAnnouncement, HOARequest)
 from uploads import signed_url, is_internal
 from decorators import admin_required, get_current_user, org_scope
+from money import money_round
 
 hoa_bp = Blueprint("hoa", __name__, url_prefix="/hoa")
 
@@ -38,7 +39,7 @@ def _get(model, user, rid):
 
 def _num(value, field, minimum=0.0, allow_zero=False):
     try:
-        v = round(float(value), 2)
+        v = money_round(value)
     except (TypeError, ValueError):
         abort(400, description=f"{field} must be a number")
     if v < minimum or (v == minimum and not allow_zero):
@@ -71,7 +72,7 @@ def d_member(m):
 def d_assessment(a):
     return {"id": a.id, "member_id": a.member_id, "property_id": a.property_id, "dues_id": a.dues_id,
             "violation_id": a.violation_id, "description": a.description, "amount": a.amount,
-            "amount_paid": a.amount_paid or 0.0, "balance": round(a.amount - (a.amount_paid or 0.0), 2),
+            "amount_paid": a.amount_paid or 0.0, "balance": money_round(a.amount - (a.amount_paid or 0.0)),
             "due_date": a.due_date.isoformat(), "is_paid": a.is_paid,
             "overdue": (not a.is_paid) and a.due_date < date.today()}
 
@@ -215,7 +216,7 @@ def record_assessment_payment(aid):
     amount = _num((request.get_json() or {}).get("amount_paid"), "amount_paid")
     if a.is_paid:
         return jsonify({"error": "Assessment is already paid"}), 409
-    a.amount_paid = round((a.amount_paid or 0.0) + amount, 2)
+    a.amount_paid = money_round((a.amount_paid or 0.0) + amount)
     if a.amount_paid + 0.005 >= a.amount:
         a.is_paid, a.paid_at = True, datetime.utcnow()
     db.session.commit()
@@ -233,13 +234,13 @@ def delinquency():
     by_member = {}
     for a in q.all():
         row = by_member.setdefault(a.member_id, {"member_id": a.member_id, "balance": 0.0, "oldest_due": a.due_date})
-        row["balance"] = round(row["balance"] + a.amount - (a.amount_paid or 0.0), 2)
+        row["balance"] = money_round(row["balance"] + a.amount - (a.amount_paid or 0.0))
         row["oldest_due"] = min(row["oldest_due"], a.due_date)
     out = sorted(by_member.values(), key=lambda r: -r["balance"])
     for r in out:
         r["days_overdue"] = (date.today() - r["oldest_due"]).days
         r["oldest_due"] = r["oldest_due"].isoformat()
-    return jsonify({"total": round(sum(r["balance"] for r in out), 2), "members": out})
+    return jsonify({"total": money_round(sum(r["balance"] for r in out)), "members": out})
 
 
 # ── violations ───────────────────────────────────────────────────────────────
@@ -403,7 +404,7 @@ def my_summary():
     assessments = HOAAssessment.query.filter(HOAAssessment.member_id.in_(ids)).order_by(HOAAssessment.due_date.desc()).all()
     return jsonify({
         "member": True,
-        "balance": round(sum(a.amount - (a.amount_paid or 0.0) for a in assessments if not a.is_paid), 2),
+        "balance": money_round(sum(a.amount - (a.amount_paid or 0.0) for a in assessments if not a.is_paid)),
         "assessments": [d_assessment(a) for a in assessments[:60]],
         "violations": [d_violation(v) for v in HOAViolation.query.filter(HOAViolation.member_id.in_(ids))
                        .order_by(HOAViolation.created_at.desc()).limit(30).all()],

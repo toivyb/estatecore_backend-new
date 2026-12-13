@@ -24,6 +24,7 @@ from models import (
     User, Lease, RentInvoice, PaymentRecord, MaintenanceRequest,
     Notification, LateFeeCharge, Property
 )
+from money import money_round
 
 portal_bp = Blueprint("portal", __name__)
 
@@ -130,7 +131,7 @@ def invoices():
             "amount_due":  inv.amount_due,
             "paid_so_far": paid_so_far,
             "late_fees":   fee_total,
-            "total_due":   round(max(inv.amount_due + fee_total - paid_so_far, 0), 2),   # what is still owed
+            "total_due":   money_round(max(inv.amount_due + fee_total - paid_so_far, 0)),   # what is still owed
             "due_date":    inv.due_date.isoformat(),
             "is_paid":     inv.is_paid,
             "created_at":  inv.created_at.isoformat(),

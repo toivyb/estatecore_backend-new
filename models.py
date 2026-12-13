@@ -1,4 +1,5 @@
 from extensions import db
+from money import Money          # exact cents in the database, dollars in Python
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime
 
@@ -60,7 +61,7 @@ class Unit(db.Model):
     org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
     unit_number = db.Column(db.String(32), nullable=False)
-    monthly_rent = db.Column(db.Float, nullable=False, default=0.0)
+    monthly_rent = db.Column(Money, nullable=False, default=0.0)
     bedrooms = db.Column(db.Integer, nullable=True)
     bathrooms = db.Column(db.Float, nullable=True)
     sqft = db.Column(db.Integer, nullable=True)
@@ -74,11 +75,11 @@ class RentRecord(db.Model):
     __tablename__ = "rent_record"
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120))          # tenant name, matched against User.name
-    amount = db.Column(db.Float, default=0.0)
+    amount = db.Column(Money, default=0.0)
     due_date = db.Column(db.Date, nullable=True)
     paid_on = db.Column(db.DateTime, nullable=True)
     status = db.Column(db.String(50), default="Unpaid")  # "Paid" / "Unpaid" / "Late"
-    late_fee = db.Column(db.Float, default=0.0)
+    late_fee = db.Column(Money, default=0.0)
     tenant_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -174,7 +175,7 @@ class RentInvoice(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     tenant_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False)
-    amount_due = db.Column(db.Float, nullable=False)
+    amount_due = db.Column(Money, nullable=False)
     due_date = db.Column(db.Date, nullable=False)
     is_paid = db.Column(db.Boolean, default=False)
     # Multi-tenancy: denormalised from property for fast scoped queries
@@ -198,7 +199,7 @@ class PaymentRecord(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     tenant_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     invoice_id = db.Column(db.Integer, db.ForeignKey("rent_invoice.id"), nullable=True)
-    amount_paid = db.Column(db.Float, nullable=False)
+    amount_paid = db.Column(Money, nullable=False)
     payment_date = db.Column(db.DateTime, default=datetime.utcnow)
     method = db.Column(db.String(50))  # 'card', 'cash', 'bank_transfer', etc.
     # 'pending'  — cash/bank claimed by tenant, awaiting admin confirmation
@@ -428,7 +429,7 @@ class LateFeeCharge(db.Model):
     id         = db.Column(db.Integer, primary_key=True)
     invoice_id = db.Column(db.Integer, db.ForeignKey("rent_invoice.id"), nullable=False)
     tenant_id  = db.Column(db.Integer, db.ForeignKey("user.id"),        nullable=False)
-    amount     = db.Column(db.Float, nullable=False)
+    amount     = db.Column(Money, nullable=False)
     reason     = db.Column(db.String(255))
     applied_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -450,8 +451,8 @@ class Lease(db.Model):
     tenant_id       = db.Column(db.Integer, db.ForeignKey("user.id"),     nullable=False)
     property_id     = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False)
     unit_number     = db.Column(db.String(32))
-    monthly_rent    = db.Column(db.Float,   nullable=False)
-    deposit_amount  = db.Column(db.Float,   default=0.0)
+    monthly_rent    = db.Column(Money,   nullable=False)
+    deposit_amount  = db.Column(Money,   default=0.0)
     start_date      = db.Column(db.Date,    nullable=False)
     end_date        = db.Column(db.Date,    nullable=True)   # None = month-to-month
     is_active       = db.Column(db.Boolean, default=True)
@@ -501,7 +502,7 @@ class HOADues(db.Model):
     org_id      = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
     name        = db.Column(db.String(120), nullable=False)
-    amount      = db.Column(db.Float, nullable=False)
+    amount      = db.Column(Money, nullable=False)
     frequency   = db.Column(db.String(20), default="monthly")   # monthly | quarterly | annual | one_time
     is_active   = db.Column(db.Boolean, default=True)
     created_at  = db.Column(db.DateTime, default=datetime.utcnow)
@@ -517,8 +518,8 @@ class HOAAssessment(db.Model):
     dues_id     = db.Column(db.Integer, db.ForeignKey("hoa_dues.id"), nullable=True)
     violation_id = db.Column(db.Integer, db.ForeignKey("hoa_violation.id"), nullable=True)
     description = db.Column(db.String(255))
-    amount      = db.Column(db.Float, nullable=False)
-    amount_paid = db.Column(db.Float, default=0.0)
+    amount      = db.Column(Money, nullable=False)
+    amount_paid = db.Column(Money, default=0.0)
     due_date    = db.Column(db.Date, nullable=False)
     period      = db.Column(db.String(20))   # e.g. "2026-12" — with dues_id+member_id makes generation idempotent
     is_paid     = db.Column(db.Boolean, default=False)
@@ -538,7 +539,7 @@ class HOAViolation(db.Model):
     category    = db.Column(db.String(80), nullable=False)       # parking, noise, trash, landscaping, ...
     description = db.Column(db.Text)
     status      = db.Column(db.String(20), default="open")       # open | warning | fined | resolved | dismissed
-    fine_amount = db.Column(db.Float, default=0.0)
+    fine_amount = db.Column(Money, default=0.0)
     photo_url   = db.Column(db.String(500))
     created_by  = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at  = db.Column(db.DateTime, default=datetime.utcnow)

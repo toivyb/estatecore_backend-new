@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 
 from extensions import db
 from models import Lease, RentInvoice, Notification, PaymentRecord
+from money import money_round
 
 MOVE_IN_KINDS = ("deposit", "first_month")
 LATE_BILL_DAYS = 5          # a bill created after its due date is due this many days later
@@ -95,7 +96,7 @@ def add_move_in_charges(lease):
     for kind, amount, label in (("deposit", lease.deposit_amount, "Security deposit"),
                                 ("first_month", lease.monthly_rent, f"First month's rent ({lease.start_date:%B %Y})")):
         try:
-            amount = round(float(amount or 0), 2)
+            amount = money_round(amount or 0)
         except (TypeError, ValueError):
             amount = 0
         if amount <= 0 or RentInvoice.query.filter_by(lease_id=lease.id, kind=kind).first():
@@ -136,7 +137,7 @@ def sync_move_in_charges(lease):
     """Deposit or rent changed before anything was paid: keep the move-in charges in step."""
     want = {"deposit": lease.deposit_amount, "first_month": lease.monthly_rent}
     for inv in _untouched_move_in(lease):
-        amount = round(float(want.get(inv.kind) or 0), 2)
+        amount = money_round(want.get(inv.kind) or 0)
         if amount <= 0:
             db.session.delete(inv)
         else:

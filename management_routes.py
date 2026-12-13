@@ -26,6 +26,7 @@ from models import (
 from uploads import signed_url, is_internal
 from sqlalchemy.exc import IntegrityError
 from decorators import admin_required, get_current_user, org_scope, ensure_org, acting_org, ADMIN_ROLES
+from money import money_round
 
 # Mobile status slugs -> stored values
 _STATUS_MAP = {"open": "Pending", "in_progress": "In Progress", "resolved": "Resolved", "cancelled": "Cancelled"}
@@ -423,7 +424,7 @@ def tenant_record_payment(tid):
         return blocked
     data = request.get_json() or {}
     try:
-        amount = round(float(data.get("amount", data.get("amount_paid"))), 2)
+        amount = money_round(data.get("amount", data.get("amount_paid")))
     except (TypeError, ValueError):
         return jsonify({"error": "amount must be a number"}), 400
     if amount <= 0:
@@ -448,9 +449,9 @@ def tenant_record_payment(tid):
             audit(user, "payment.recorded_during_ach", "rent_invoice", invoice.id, org_id=invoice.org_id, pending=pend_total)
             db.session.commit()
         return jsonify({"message": "Payment recorded", "payment_id": record.id, "invoice_id": invoice.id,
-                        "invoice_paid": invoice.is_paid, "total_paid": round(total, 2),
+                        "invoice_paid": invoice.is_paid, "total_paid": money_round(total),
                         "applied": [{"invoice_id": invoice.id, "description": invoice.description or "Rent", "amount": amount}],
-                        "remaining": round(max(float(invoice.amount_due) - total, 0), 2)}), 201
+                        "remaining": money_round(max(float(invoice.amount_due) - total, 0))}), 201
 
     # No bill chosen: pay the open bills oldest first (e.g. deposit, then first month's rent), each up to what is owed.
     # Plan first, then record: nothing is saved if the payment has to be refused.
@@ -460,11 +461,11 @@ def tenant_record_payment(tid):
             break
         pend_total, _ = pending_debits(inv)       # money already on its way from the bank isn't owed twice
         held += pend_total
-        part = round(min(remaining_due(inv) - (0 if force else pend_total), left), 2)
+        part = money_round(min(remaining_due(inv) - (0 if force else pend_total), left))
         if part <= 0:
             continue
         plan.append((inv, part))
-        left = round(left - part, 2)
+        left = money_round(left - part)
     if left > 0.004 and held > 0 and not force:
         return jsonify({"error": f"${held:,.2f} of what this tenant owes is a bank payment that is still clearing. Record at most "
                                  f"${amount - left:,.2f} now, or wait for it to settle.", "code": "ACH_PENDING", "pending_amount": held}), 409
@@ -491,7 +492,7 @@ def tenant_record_payment(tid):
         db.session.flush()
         last, _ = apply_offline_payment(extra, left, method)
         applied.append({"invoice_id": extra.id, "description": extra.description, "amount": left})
-    still = round(sum(remaining_due(i) for i in q.all()), 2)
+    still = money_round(sum(remaining_due(i) for i in q.all()))
     first = RentInvoice.query.get(applied[0]["invoice_id"])
     return jsonify({"message": "Payment recorded", "payment_id": last.id, "invoice_id": applied[0]["invoice_id"],
                     "invoice_paid": bool(first and first.is_paid),

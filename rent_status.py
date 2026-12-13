@@ -4,6 +4,7 @@ An invoice is LATE the day after its due date while any balance is left, even if
 (then days_late and paid_so_far both show, so a part-paid late invoice is never mistaken for paid).
 """
 from datetime import date
+from money import money_round
 
 DUE_SOON_DAYS = 7
 
@@ -12,9 +13,9 @@ def invoice_state(inv, today=None):
     from models import LateFeeCharge
     from payments.stripe_routes import confirmed_paid
     today = today or date.today()
-    fees = round(sum(f.amount for f in LateFeeCharge.query.filter_by(invoice_id=inv.id).all()), 2)
+    fees = money_round(sum(f.amount for f in LateFeeCharge.query.filter_by(invoice_id=inv.id).all()))
     paid = confirmed_paid(inv)
-    balance = round(max(float(inv.amount_due) + fees - paid, 0), 2)
+    balance = money_round(max(float(inv.amount_due) + fees - paid, 0))
     kind = getattr(inv, "kind", None)
     signing = False
     if kind in ("deposit", "first_month") and getattr(inv, "lease_id", None):
@@ -56,7 +57,7 @@ def tenant_rent_summary(tenant_id, today=None):
             days_late = max(days_late, s["days_late"])
         if rank[s["status"]] > best:
             best, worst = rank[s["status"]], s["status"]
-    return {"rent_status": worst, "overdue_balance": round(owed_now, 2), "days_late": days_late, "balance": round(total, 2)}
+    return {"rent_status": worst, "overdue_balance": money_round(owed_now), "days_late": days_late, "balance": money_round(total)}
 
 
 def confirmed_condition():
@@ -68,4 +69,4 @@ def confirmed_condition():
 
 def outstanding_total(invoices, today=None):
     """What tenants still owe on these invoices: balance after confirmed payments, including late fees."""
-    return round(sum(invoice_state(i, today)["balance"] for i in invoices if not i.is_paid), 2)
+    return money_round(sum(invoice_state(i, today)["balance"] for i in invoices if not i.is_paid))

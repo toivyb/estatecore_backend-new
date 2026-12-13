@@ -16,6 +16,8 @@ from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 from extensions import db
 from models import RentInvoice, PaymentRecord, User
 from decorators import get_current_user, org_scope
+from decimal import Decimal
+from money import to_cents
 
 ADMIN_ROLES = ("platform_admin", "super_admin", "property_manager", "property_admin")
 
@@ -94,7 +96,7 @@ def fee_terms(org):
 def _platform_fee_cents(amount_cents, org=None):
     """The platform's cut, taken by Stripe from the payment (application fee); the rest settles to the client."""
     pct = fee_terms(org)[0]
-    return int(round(amount_cents * pct / 100)) if pct > 0 else 0
+    return to_cents(Decimal(amount_cents) * Decimal(str(pct)) / 10000) if pct > 0 else 0
 
 
 def create_connected_account(org, business_type=None):
@@ -233,7 +235,7 @@ def create_checkout_session():
             return jsonify({"error": "amount must be a number"}), 400
         if pay_amount < 1.0 or pay_amount > owed + 0.004:
             return jsonify({"error": f"Pay between $1.00 and the ${owed:.2f} still owed", "code": "BAD_AMOUNT"}), 422
-    amount_cents = int(round(pay_amount * 100))
+    amount_cents = to_cents(pay_amount)
     fee = _platform_fee_cents(amount_cents, org)
     pi_data = {"application_fee_amount": fee} if fee else {}
 
@@ -415,7 +417,7 @@ def _disputed_records(dispute, invoice):
         cands = [p for p in PaymentRecord.query.filter(PaymentRecord.invoice_id == invoice.id, PaymentRecord.method.like("stripe%"),
                                                        PaymentRecord.status.in_(["confirmed", "disputed"]))
                  .order_by(PaymentRecord.id.desc()).all() if p.method != "stripe_refund"]
-        same = [p for p in cands if int(round((p.amount_paid or 0) * 100)) == cents]
+        same = [p for p in cands if to_cents(p.amount_paid or 0) == cents]
         recs = same[:1] if same else ([] if cents else cands)     # no amount given: every Stripe payment on the bill
     return recs
 
@@ -462,7 +464,7 @@ def _handle_payment_success(session, account_id):
         return  # this checkout session was already recorded (partial payments leave the invoice unpaid)
 
     amount_total_cents = int(session.get("amount_total") or 0)
-    remaining_cents = int(round(remaining_due(invoice) * 100))   # the balance at the time of payment
+    remaining_cents = to_cents(remaining_due(invoice))   # the balance at the time of payment
     asked = (session.get("metadata") or {}).get("amount_cents")
     expected_cents = int(asked) if asked and str(asked).isdigit() else remaining_cents   # partial payments name their amount
     if (session.get("currency") or "usd").lower() != "usd" or amount_total_cents != expected_cents or amount_total_cents > remaining_cents:

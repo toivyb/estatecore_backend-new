@@ -17,6 +17,7 @@ from flask import Blueprint, jsonify, request, abort
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from extensions import db
 from models import User, Lease
+from money import money_round
 
 ai_bp = Blueprint("ai_insights", __name__)
 
@@ -85,7 +86,7 @@ def _leakage_for(user):
     for p in _org_properties(user):
         items.extend(detect_leakage(p.id, db.session)["items"])
     items.sort(key=lambda x: x["amount"], reverse=True)
-    total = round(sum(i["amount"] for i in items), 2)
+    total = money_round(sum(i["amount"] for i in items))
     summary = ("No revenue leakage detected" if total == 0 else
                f"Minor leakage detected: ${total:,.2f}" if total < 1000 else
                f"Significant leakage: ${total:,.2f}" if total < 5000 else

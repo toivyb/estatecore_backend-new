@@ -13,6 +13,7 @@ from flask_jwt_extended import jwt_required
 from decorators import get_current_user
 from extensions import db
 from models import ExternalRef, Notification, Organization, PaymentRecord, RentInvoice, TenantPaymentMethod, User
+from money import to_cents
 
 autopay_bp = Blueprint("autopay", __name__, url_prefix="/payments")
 MAX_FAILURES = 3
@@ -333,7 +334,7 @@ def charge_invoice(invoice, pm):
         out = _record_autopay(invoice, org, earlier, amt) or "skipped"
         db.session.commit()
         return out
-    cents = int(round(owed * 100))
+    cents = to_cents(owed)
     fee = _platform_fee_cents(cents, org)
     try:
         kw = {"application_fee_amount": fee} if fee else {}
