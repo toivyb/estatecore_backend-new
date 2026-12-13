@@ -171,3 +171,4 @@ ehthumbs.db
 Desktop.ini
 LOGIN_CREDENTIALS.txt
 ml_models/
+.claude/settings.local.json
