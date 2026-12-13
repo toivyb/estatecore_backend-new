@@ -151,7 +151,7 @@ def create_checkout_session():
                 "quantity": 1,
             }],
             mode="payment",
-            **({"payment_intent_data": pi_data} if pi_data else {}),
+            payment_intent_data={**pi_data, "metadata": {"invoice_id": str(invoice.id), "org_id": str(org.id)}},
             success_url=f"{base_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
             cancel_url=f"{base_url}/payment/cancelled",
             metadata={"invoice_id": str(invoice.id), "tenant_id": str(invoice.tenant_id), "org_id": str(org.id)},
@@ -219,14 +219,79 @@ def stripe_connect_webhook():
                 _handle_payment_success(obj, account_id)
         elif etype == "checkout.session.async_payment_failed":
             current_app.logger.warning(f"Async payment failed for session {obj.get('id')}")
-        elif etype in ("charge.refunded", "charge.dispute.created"):
-            current_app.logger.warning(f"Stripe {etype} on {account_id}: needs manual review ({obj.get('id')})")
+        elif etype == "charge.refunded":
+            _handle_refund(obj, account_id)
+        elif etype == "charge.dispute.created":
+            _handle_dispute(obj, account_id)
     except Exception:
         db.session.rollback()
         current_app.logger.exception("Connect webhook handler failed")
         return jsonify({"error": "Handler error"}), 500  # Stripe will retry
 
     return jsonify({"received": True})
+
+
+def _invoice_for_charge(charge, account_id):
+    """Invoice + org for a charge on a connected account, only if that account owns the invoice."""
+    from models import Organization
+    invoice_id = (charge.get("metadata") or {}).get("invoice_id")
+    if not invoice_id and charge.get("payment_intent") and stripe.api_key:
+        try:  # disputes carry only the charge id; metadata lives on the PaymentIntent
+            pi = stripe.PaymentIntent.retrieve(charge["payment_intent"], stripe_account=account_id)
+            invoice_id = (pi.get("metadata") or {}).get("invoice_id")
+        except stripe.StripeError:
+            return None, None
+    if not invoice_id:
+        return None, None
+    invoice = RentInvoice.query.get(int(invoice_id))
+    org = Organization.query.get(invoice.org_id) if invoice and invoice.org_id else None
+    if not org or org.stripe_account_id != account_id:
+        return None, None
+    return invoice, org
+
+
+def _notify_org_admins(org, title, body):
+    from models import Notification
+    from datetime import datetime
+    for u in User.query.filter(User.org_id == org.id, User.role.in_(ADMIN_ROLES)).all():
+        db.session.add(Notification(user_id=u.id, title=title, body=body, type="payment", is_read=False,
+                                    created_at=datetime.utcnow()))
+
+
+def _handle_refund(charge, account_id):
+    """Record the refunded amount as a negative payment and re-open the invoice if it is no longer covered."""
+    invoice, org = _invoice_for_charge(charge, account_id)
+    if not invoice:
+        current_app.logger.warning("Refund on %s could not be matched to an invoice: needs manual review", charge.get("id"))
+        return
+    refunded = int(charge.get("amount_refunded") or 0) / 100.0
+    already = -sum(p.amount_paid or 0 for p in PaymentRecord.query.filter_by(invoice_id=invoice.id, method="stripe_refund").all())
+    delta = round(refunded - already, 2)
+    if delta <= 0:
+        return   # idempotent: Stripe retries events
+    db.session.add(PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=-delta,
+                                 method="stripe_refund", status="confirmed"))
+    db.session.flush()
+    total = sum(p.amount_paid or 0 for p in PaymentRecord.query.filter_by(invoice_id=invoice.id).all()
+                if p.status in (None, "confirmed"))
+    invoice.is_paid = total + 0.005 >= float(invoice.amount_due)
+    _notify_org_admins(org, "Rent payment refunded", f"${delta:.2f} was refunded on invoice #{invoice.id}.")
+    db.session.commit()
+
+
+def _handle_dispute(dispute, account_id):
+    """A chargeback: flag the payment, re-open the invoice and alert the landlord."""
+    invoice, org = _invoice_for_charge({"id": dispute.get("charge"), "payment_intent": dispute.get("payment_intent"),
+                                        "metadata": dispute.get("metadata")}, account_id)
+    if not invoice:
+        current_app.logger.warning("Dispute %s could not be matched to an invoice: needs manual review", dispute.get("id"))
+        return
+    for p in PaymentRecord.query.filter_by(invoice_id=invoice.id, method="stripe").all():
+        p.status = "disputed"
+    invoice.is_paid = False
+    _notify_org_admins(org, "Payment dispute opened",
+                       f"A tenant disputed the card payment for invoice #{invoice.id}. Respond in your Stripe dashboard before the deadline.")
+    db.session.commit()
 
 
 def _handle_payment_success(session, account_id):

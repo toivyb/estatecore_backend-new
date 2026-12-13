@@ -133,6 +133,17 @@ class AuthService {
     return res.json();
   }
 
+  // Sends a password-reset email (the server always answers the same, whether or not the email exists)
+  async forgotPassword(email) {
+    this.assertConfigured();
+    const res = await fetch(`${BASE_URL}/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Project-ID': PROJECT_ID },
+      body: JSON.stringify({ email }),
+    });
+    if (!res.ok) throw new Error('Could not send the reset email. Try again later.');
+  }
+
   // ── Get valid token (checks expiry) ─────────────────────────
   async getValidToken() {
     const token = await this.getToken();

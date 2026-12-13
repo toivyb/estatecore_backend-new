@@ -109,12 +109,9 @@ def _save_snapshot(conn, b64):
         abort(413, description="snapshot too large (max 1.5 MB)")
     if not raw.startswith(b"\xff\xd8\xff"):
         abort(400, description="snapshot must be a JPEG")
-    from uploads import upload_root, stored_path
-    folder = os.path.join(upload_root(), "camera", str(conn.org_id or 0))
-    os.makedirs(folder, exist_ok=True)
+    from uploads import save_bytes, stored_path
     name = f"{uuid.uuid4().hex}.jpg"
-    with open(os.path.join(folder, name), "wb") as f:
-        f.write(raw)
+    save_bytes(f"camera/{conn.org_id or 0}/{name}", raw)
     return stored_path("camera", str(conn.org_id or 0), name)
 
 

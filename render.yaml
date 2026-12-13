@@ -23,6 +23,36 @@ services:
           property: connectionString
       - key: SENTRY_DSN
         sync: false               # you paste this in after signing up at sentry.io
+      - key: REDIS_URL            # required in production (shared rate limits)
+        sync: false
+      - key: LPR_API_KEY          # required: plate-event endpoints refuse everyone without it
+        generateValue: true
+      - key: GATE_API_KEY         # required for gate hardware calling /access/check
+        generateValue: true
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_CONNECT_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: BASE_URL             # tenant-facing site (Stripe return links)
+        sync: false
+      - key: SMTP_HOST            # password-reset email
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: S3_BUCKET            # photos survive redeploys (any S3-compatible store)
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
       - key: CORS_ORIGINS
         value: https://your-frontend-domain.com   # update this
 

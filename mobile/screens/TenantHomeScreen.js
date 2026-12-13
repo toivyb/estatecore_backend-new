@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, Alert, TextInput, Modal,
+  ActivityIndicator, Alert, TextInput, Modal, Linking,
 } from 'react-native';
 import { portalService } from '../api/services';
 import { authService } from '../api/AuthService';
@@ -10,6 +10,7 @@ import { authService } from '../api/AuthService';
 export default function TenantHomeScreen({ navigation }) {
   const [profile, setProfile] = useState(null);
   const [payments, setPayments] = useState([]);
+  const [unpaid, setUnpaid] = useState([]);
   const [myRequests, setMyRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
@@ -25,13 +26,14 @@ export default function TenantHomeScreen({ navigation }) {
     const init = async () => {
       try {
         // Tenants use ONLY the /portal/* endpoints (admin endpoints return 403 for the tenant role)
-        const [me, unpaid, pay, req] = await Promise.all([
+        const [me, unpaidRaw, pay, req] = await Promise.all([
           portalService.getMe(),
           portalService.getInvoices(true).catch(() => []),
           portalService.getPayments().catch(() => []),
           portalService.getMaintenance().catch(() => []),
         ]);
-        const balance = asList(unpaid).reduce((sum, i) => sum + Number(i.total_due ?? i.amount_due ?? 0), 0);
+        const balance = asList(unpaidRaw).reduce((sum, i) => sum + Number(i.total_due ?? i.amount_due ?? 0), 0);
+        setUnpaid(asList(unpaidRaw));
         setProfile({ ...me, unit: me.lease?.unit, balance });
         setPayments(asList(pay));
         setMyRequests(asList(req));
@@ -61,6 +63,17 @@ export default function TenantHomeScreen({ navigation }) {
     }
   };
 
+  const payNow = async () => {
+    const invoice = unpaid[0];
+    if (!invoice) return;
+    try {
+      const { checkout_url } = await portalService.startCardPayment(invoice.id);
+      await Linking.openURL(checkout_url);
+    } catch (err) {
+      Alert.alert('Card payment unavailable', err.message);
+    }
+  };
+
   const logout = async () => { await authService.logout(); navigation.replace('Login'); };
 
   if (loading) return <ActivityIndicator color="#4f8ef7" style={{ flex: 1, backgroundColor: '#0f1117' }} size="large" />;
@@ -87,7 +100,9 @@ export default function TenantHomeScreen({ navigation }) {
               {profile?.balance != null ? `$${Number(profile.balance).toLocaleString()}` : '—'}
             </Text>
             {profile?.balance > 0 && (
-              <Text style={styles.balanceSub}>Contact management to pay</Text>
+              <TouchableOpacity style={styles.newBtn} onPress={payNow}>
+                <Text style={styles.newBtnText}>Pay ${Number(unpaid[0]?.total_due ?? profile.balance).toLocaleString()} by card</Text>
+              </TouchableOpacity>
             )}
           </View>
 

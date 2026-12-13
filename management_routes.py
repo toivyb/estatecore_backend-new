@@ -841,21 +841,17 @@ def upload_maintenance_photo(rid):
     if not file.filename:
         return jsonify({"error": "Empty filename"}), 400
 
-    ext = os.path.splitext(file.filename)[1].lower()
-    if ext not in _ALLOWED_IMAGE_EXTS:
-        return jsonify({"error": f"File type '{ext}' not allowed"}), 400
-
-    from uploads import upload_root, stored_path
-    upload_dir = os.path.join(upload_root(), "maintenance")
-    os.makedirs(upload_dir, exist_ok=True)
+    from uploads import sniff_image, save_bytes, stored_path, MAX_UPLOAD_BYTES
+    data = file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return jsonify({"error": f"Photo too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)"}), 413
+    ext = sniff_image(data)             # trust the bytes, not the filename
+    if not ext:
+        return jsonify({"error": "File is not a valid JPEG, PNG, GIF or WebP image"}), 400
 
     filename = f"{rid}_{_uuid.uuid4().hex}{ext}"
-    save_path = os.path.join(upload_dir, filename)
-    file.save(save_path)
+    save_bytes(f"maintenance/{filename}", data)
 
-    # Build a URL the mobile app can reach.  If UPLOAD_BASE_URL is set
-    # (e.g. "https://api.estatecore.com") that's used; otherwise fall back
-    # to a relative path (useful behind a reverse proxy serving /uploads/).
     req.photo_url = stored_path("maintenance", filename)
     db.session.commit()
 

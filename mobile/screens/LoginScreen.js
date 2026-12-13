@@ -86,6 +86,21 @@ export default function LoginScreen({ navigation }) {
           : <Text style={styles.buttonText}>Sign In</Text>
         }
       </TouchableOpacity>
+
+      <TouchableOpacity
+        onPress={async () => {
+          if (!email.trim()) return Alert.alert('Enter your email first', 'We will send a reset link to that address.');
+          try {
+            await authService.forgotPassword(email.trim());
+            Alert.alert('Check your email', 'If that address has an account, a reset link is on its way.');
+          } catch (err) {
+            Alert.alert('Error', err.message);
+          }
+        }}
+        style={{ marginTop: 16, alignItems: 'center' }}
+      >
+        <Text style={{ color: '#4f8ef7', fontSize: 14 }}>Forgot password?</Text>
+      </TouchableOpacity>
     </KeyboardAvoidingView>
   );
 }

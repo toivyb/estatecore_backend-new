@@ -3,15 +3,38 @@
 Single login endpoint using flask_jwt_extended (consistent with routes.py and decorators.py).
 Returns { "access_token": "..." } on success.
 """
-from datetime import datetime, timezone
+import os
+from datetime import datetime, timedelta, timezone
+
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from flask import Blueprint, request, jsonify
 from flask_jwt_extended import (create_access_token, create_refresh_token, decode_token, get_jwt,
                                 get_jwt_identity, jwt_required)
 from extensions import db
-from models import User, RevokedToken
+from models import User, RevokedToken, LoginAttempt
 
 auth_bp = Blueprint("auth", __name__)
+
+MAX_FAILED_LOGINS = 5
+LOCKOUT_MINUTES = 15
+RESET_TTL_SECONDS = 3600
+MIN_PASSWORD_LEN = 12
+
+
+def _reset_serializer():
+    from flask import current_app
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="estatecore-pw-reset")
+
+
+def _pw_fingerprint(user):
+    return (user.password_hash or "")[-16:]   # changes when the password changes => a reset link works once
+
+
+def _valid_new_password(pw):
+    if not isinstance(pw, str) or len(pw) < MIN_PASSWORD_LEN:
+        return f"Password must be at least {MIN_PASSWORD_LEN} characters"
+    return None
 
 
 def _issue_tokens(user):
@@ -44,8 +67,24 @@ def login():
     if not email or not password:
         return jsonify({"error": "Email and password are required"}), 400
 
+    # Per-account lockout: 5 failures in 15 minutes locks that email for the rest of the window,
+    # whichever IP the tries come from (the 10/min IP limiter alone does not stop a slow guesser).
+    window = datetime.utcnow() - timedelta(minutes=LOCKOUT_MINUTES)
+    recent = LoginAttempt.query.filter(LoginAttempt.email == email.lower(), LoginAttempt.created_at >= window)
+    ok_row = recent.filter_by(success=True).order_by(LoginAttempt.created_at.desc()).first()
+    since = recent.filter(LoginAttempt.created_at > ok_row.created_at) if ok_row else recent   # count failures after the last success
+    fails = since.filter_by(success=False).order_by(LoginAttempt.created_at.asc()).all()
+    if len(fails) >= MAX_FAILED_LOGINS:
+        retry = max(int((fails[0].created_at + timedelta(minutes=LOCKOUT_MINUTES) - datetime.utcnow()).total_seconds()), 1)
+        resp = jsonify({"error": "Too many failed attempts. Try again later or reset your password.", "code": "ACCOUNT_LOCKED"})
+        resp.status_code, resp.headers["Retry-After"] = 429, str(retry)
+        return resp
+
     user = User.query.filter_by(email=email).first()
-    if not user or not user.check_password(password):
+    ok = bool(user and user.check_password(password))
+    db.session.add(LoginAttempt(email=email.lower(), ip=request.remote_addr, success=ok))
+    db.session.commit()
+    if not ok:
         return jsonify({"error": "Invalid credentials"}), 401
 
     access, refresh = _issue_tokens(user)
@@ -104,3 +143,53 @@ def me():
         "email": user.email,
         "role": user.role,
     })
+
+
+@auth_bp.route("/auth/forgot-password", methods=["POST"])
+def forgot_password():
+    """Always answers 200 so it cannot be used to discover which emails have accounts."""
+    from mailer import send_mail
+    email = ((request.get_json(silent=True) or {}).get("email") or "").strip()
+    user = User.query.filter_by(email=email).first() if email else None
+    if user:
+        token = _reset_serializer().dumps({"uid": user.id, "fp": _pw_fingerprint(user)})
+        base = os.environ.get("APP_URL", os.environ.get("BASE_URL", "http://localhost:3000")).rstrip("/")
+        send_mail(user.email, "Reset your EstateCore password",
+                  f"Use this link within 1 hour to choose a new password:\n\n{base}/reset-password?token={token}\n\n"
+                  "If you did not ask for this, ignore this email.")
+    return jsonify({"msg": "If that email has an account, a reset link has been sent."})
+
+
+@auth_bp.route("/auth/reset-password", methods=["POST"])
+def reset_password():
+    data = request.get_json(silent=True) or {}
+    problem = _valid_new_password(data.get("new_password"))
+    if problem:
+        return jsonify({"error": problem}), 400
+    try:
+        payload = _reset_serializer().loads(data.get("token") or "", max_age=RESET_TTL_SECONDS)
+    except (BadSignature, SignatureExpired):
+        return jsonify({"error": "Reset link is invalid or expired"}), 400
+    user = User.query.get(payload.get("uid"))
+    if not user or payload.get("fp") != _pw_fingerprint(user):
+        return jsonify({"error": "Reset link is invalid or expired"}), 400   # already used
+    user.set_password(data["new_password"])
+    LoginAttempt.query.filter_by(email=user.email.lower()).delete()       # lift any lockout
+    db.session.commit()
+    return jsonify({"msg": "Password updated. Please log in."})
+
+
+@auth_bp.route("/auth/change-password", methods=["POST"])
+@jwt_required()
+def change_password():
+    data = request.get_json(silent=True) or {}
+    user = User.query.get(int(get_jwt_identity()))
+    if not user or not user.check_password(data.get("current_password") or ""):
+        return jsonify({"error": "Current password is incorrect"}), 403
+    problem = _valid_new_password(data.get("new_password"))
+    if problem:
+        return jsonify({"error": problem}), 400
+    user.set_password(data["new_password"])
+    _revoke(get_jwt()["jti"], "access", get_jwt()["exp"])      # sign this session out; other devices expire/refresh
+    db.session.commit()
+    return jsonify({"msg": "Password changed. Please log in again."})

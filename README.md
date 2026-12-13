@@ -2,7 +2,7 @@
 
 Property management platform: Flask API (`estatecore_backend/`) + React Native mobile app (`mobile/`),
 with an on-site camera connector (`connector/`). A separate web frontend lives in `estatecore_frontend/`
-and an Appwrite experiment in `functions/` (not part of the Flask deployment described here).
+(not part of the Flask deployment described here).
 
 ## What exists
 
@@ -54,6 +54,13 @@ LPR gate/plate endpoints: `LPR_API_KEY` is **required** and sent as the `X-LPR-K
 
 Sessions: access tokens last `ACCESS_TOKEN_MINUTES` (default 30); the app renews them with a rotating refresh token valid `REFRESH_TOKEN_DAYS` (default 30);
 `/auth/logout` revokes both. Uploaded photos are only reachable through signed links that expire after `UPLOAD_URL_TTL` seconds (default 900).
+
+Gate: `/access/check` requires `GATE_API_KEY` (header `X-Gate-Key`) or an admin login. Access is granted only to a tenant with an active lease
+and no invoice overdue beyond `GATE_GRACE_DAYS` (default 5). Duplicate or unknown plates are denied.
+Background jobs: only one process per host runs them (file-lock election). `RUN_SCHEDULER=0` disables them on a web-only host, `=1` forces them on a dedicated worker.
+Run jobs on ONE host only if you scale out. `REDIS_URL` is required in production.
+Photos: set `S3_BUCKET` (+ `S3_ENDPOINT_URL` for R2/B2, and AWS credentials) so uploads persist; otherwise they go to `UPLOAD_FOLDER` on local disk.
+Email (password reset): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, and `APP_URL` for the link. Five failed logins lock an account for 15 minutes.
 
 Mobile: set `EXPO_PUBLIC_API_URL` (see `mobile/.env.example`) before `expo start`/build — there is no default URL.
 Recommended: `REDIS_URL` (shared rate limits), `UPLOAD_FOLDER` + `UPLOAD_BASE_URL` (persistent storage for photos),

@@ -64,6 +64,7 @@ class AccessLog(db.Model):
     user = db.Column(db.String(120))
     door = db.Column(db.String(64))
     status = db.Column(db.String(64))
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
@@ -124,6 +125,16 @@ class Organization(db.Model):
     stripe_account_id = db.Column(db.String(64), unique=True, nullable=True)
     stripe_charges_enabled = db.Column(db.Boolean, default=False)
     stripe_details_submitted = db.Column(db.Boolean, default=False)
+
+
+class LoginAttempt(db.Model):
+    """Every login try (success or failure): drives per-account lockout and the audit trail."""
+    __tablename__ = "login_attempt"
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(255), index=True)
+    ip = db.Column(db.String(64))
+    success = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
 
 
 class RevokedToken(db.Model):
@@ -220,6 +231,8 @@ class LateFeeCharge(db.Model):
     amount     = db.Column(db.Float, nullable=False)
     reason     = db.Column(db.String(255))
     applied_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    __table_args__ = (db.UniqueConstraint("invoice_id", name="uq_late_fee_invoice"),)  # one fee per invoice, enforced by the DB
 
     invoice = db.relationship("RentInvoice", backref="late_fee_charges")
     tenant  = db.relationship("User",        backref="late_fee_charges")

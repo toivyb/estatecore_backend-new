@@ -15,6 +15,45 @@ uploads_bp = Blueprint("uploads", __name__)
 _PREFIX = "/uploads/"
 
 
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "10")) * 1024 * 1024
+
+_SIGNATURES = ((b"\xff\xd8\xff", ".jpg"), (b"\x89PNG\r\n\x1a\n", ".png"), (b"GIF87a", ".gif"), (b"GIF89a", ".gif"))
+
+
+def sniff_image(data):
+    """Return the file extension for a real JPEG/PNG/GIF/WebP, judged by CONTENT (never the filename)."""
+    for sig, ext in _SIGNATURES:
+        if data.startswith(sig):
+            return ext
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def _s3():
+    """Lazy S3-compatible client (AWS S3, Cloudflare R2, Backblaze B2...) when S3_BUCKET is set."""
+    bucket = os.environ.get("S3_BUCKET")
+    if not bucket:
+        return None, None
+    import boto3
+    kw = {}
+    if os.environ.get("S3_ENDPOINT_URL"):
+        kw["endpoint_url"] = os.environ["S3_ENDPOINT_URL"]
+    return boto3.client("s3", **kw), bucket
+
+
+def save_bytes(rel, data):
+    """Persist bytes under the relative path `rel` (e.g. 'maintenance/3_ab.jpg') on disk or in S3."""
+    client, bucket = _s3()
+    if client:
+        client.put_object(Bucket=bucket, Key=rel, Body=data, ContentType="image/" + rel.rsplit(".", 1)[-1].replace("jpg", "jpeg"))
+        return
+    path = os.path.join(upload_root(), rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
 def upload_root():
     return os.environ.get("UPLOAD_FOLDER", os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads"))
 
@@ -61,6 +100,10 @@ def serve_upload(filename):
         abort(403)
     if rel != filename:
         abort(403)
+    client, bucket = _s3()
+    if client:  # private bucket: hand the browser a 60-second presigned link
+        from flask import redirect
+        return redirect(client.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": filename}, ExpiresIn=60))
     resp = send_from_directory(upload_root(), filename)
     resp.headers["Cache-Control"] = "private, max-age=300"
     resp.headers["X-Content-Type-Options"] = "nosniff"

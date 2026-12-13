@@ -15,6 +15,7 @@ Via scheduler (scheduler.py):
 from datetime import date, datetime
 
 from extensions import db
+from sqlalchemy.exc import IntegrityError
 from models import RentInvoice, LateFeeCharge, Notification
 
 
@@ -51,7 +52,12 @@ def apply_late_fees(app=None):
                 applied_at=datetime.utcnow(),
                 reason=f"Late fee ({int(LATE_FEE_RATE*100)}%) — due {inv.due_date}",
             )
-            db.session.add(charge)
+            try:
+                with db.session.begin_nested():     # the unique constraint makes a concurrent duplicate harmless
+                    db.session.add(charge)
+                    db.session.flush()
+            except IntegrityError:
+                continue
 
             # Push an in-app notification to the tenant
             notif = Notification(

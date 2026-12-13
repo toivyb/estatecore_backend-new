@@ -71,6 +71,9 @@ def create_app(config_class=Config):
     # ── Rate Limiting ─────────────────────────────────────────────────────────
     redis_url = os.environ.get("REDIS_URL")
     storage_uri = redis_url if redis_url else "memory://"
+    if not redis_url and os.environ.get("FLASK_ENV") == "production" and os.environ.get("ALLOW_MEMORY_RATE_LIMITS") != "1":
+        raise RuntimeError("REDIS_URL is required in production: in-memory rate limits are per worker and "
+                           "multiply the real limit. (Set ALLOW_MEMORY_RATE_LIMITS=1 to accept that on a single worker.)")
     limiter = Limiter(
         app=app,
         key_func=get_remote_address,
@@ -229,8 +232,14 @@ def _register_blueprints(app):
     from dashboard_routes import dashboard_bp
     app.register_blueprint(dashboard_bp)
 
+    # Background jobs run in ONE process per host (see scheduler_leader.py)
+    from scheduler_leader import is_scheduler_leader
+    leader = is_scheduler_leader()
+
     # Schedule late-fee engine daily at 1am
     try:
+        if not leader:
+            raise RuntimeError("not the scheduler leader")
         from apscheduler.schedulers.background import BackgroundScheduler
         from late_fees import apply_late_fees
         scheduler = BackgroundScheduler()
@@ -245,10 +254,10 @@ def _register_blueprints(app):
             scheduler.start()
         app.logger.info("Late-fee scheduler started ✅")
     except Exception as e:
-        app.logger.warning(f"Late-fee scheduler not started: {e}")
+        app.logger.info(f"Late-fee scheduler not started in this process: {e}")
 
     # AI scheduler
-    if os.environ.get("FLASK_ENV") != "development":
+    if leader and os.environ.get("FLASK_ENV") != "development":
         try:
             from scheduler import schedule_jobs
             schedule_jobs(app)
