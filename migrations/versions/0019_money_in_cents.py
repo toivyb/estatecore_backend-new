@@ -37,9 +37,32 @@ def _present():
     return out
 
 
+def _backup_sqlite(bind):
+    """Copy a file database before its money is rewritten (kept next to it: <db>.before-money-in-cents-<time>.bak)."""
+    import os
+    import sqlite3
+    from datetime import datetime
+    path = bind.engine.url.database
+    if not path or path == ":memory:" or not os.path.isfile(path):
+        return
+    dst = f"{path}.before-money-in-cents-{datetime.now():%Y%m%d-%H%M%S}.bak"
+    src = sqlite3.connect(path)
+    try:
+        out = sqlite3.connect(dst)
+        try:
+            src.backup(out)                       # reads the last committed state, safely
+        finally:
+            out.close()
+    finally:
+        src.close()
+    print(f"Database backed up to {dst}")
+
+
 def upgrade():
     bind = op.get_bind()
     work = _present()
+    if work and bind.dialect.name == "sqlite":
+        _backup_sqlite(bind)
     for table, cols in work.items():
         q = f'"{table}"'
         if bind.dialect.name == "postgresql":

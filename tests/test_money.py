@@ -60,6 +60,12 @@ def test_migration_converts_existing_dollars_to_cents(tmp_path):
         db.session.commit()
         upgrade(directory=mig)
         assert db.session.execute(sa.text("select amount_due from rent_invoice")).scalar() == 123457
+        baks = [p for p in os.listdir(tmp_path) if ".before-money-in-cents-" in p]
+        assert len(baks) == 1                          # the old database was copied first
+        import sqlite3
+        old = sqlite3.connect(str(tmp_path / baks[0]))
+        assert old.execute("select amount_due from rent_invoice").fetchone()[0] == 1234.565
+        old.close()
         assert db.session.execute(sa.text("select amount_paid from payment_record")).scalar() == 30
         from models import RentInvoice
         db.session.expire_all()
