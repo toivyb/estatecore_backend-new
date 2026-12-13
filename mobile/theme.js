@@ -23,7 +23,7 @@ function mapColor(v) {
   if (typeof v !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(v)) return v;
   const k = v.toLowerCase();
   if (LIGHT[k]) return LIGHT[k];
-  return lum(k) < 0.16 ? '#e9edf5' : v;     // any other very dark tint (tile backgrounds) → pale tint
+  return lum(k) < 0.26 ? '#e9edf5' : v;     // any other very dark tint (tile backgrounds) → pale tint
 }
 function remap(style) {
   const out = {};
