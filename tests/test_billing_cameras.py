@@ -1,3 +1,4 @@
+from tests.conftest import sign_lease
 from datetime import date, timedelta
 from tests.conftest import login
 
@@ -11,8 +12,9 @@ def test_monthly_invoices_are_generated_once_and_only_when_due(client, world, au
     unit = client.get(f"/properties/{pid}/units", headers=h).get_json()[0]
     t = client.post("/tenants", json={"name": "Sam", "email": "sam@t.com", "password": "Passw0rd!long"}, headers=h).get_json()
     start = date.today().replace(day=1) - timedelta(days=40)
-    assert client.post(f"/units/{unit['id']}/assign", json={"tenant_id": t["id"], "start_date": start.isoformat()},
-                       headers=h).status_code == 201
+    r = client.post(f"/units/{unit['id']}/assign", json={"tenant_id": t["id"], "start_date": start.isoformat()}, headers=h)
+    assert r.status_code == 201
+    sign_lease(client, h, r.get_json()["lease_id"])
     before = M.RentInvoice.query.filter_by(tenant_id=t["id"]).count()
     r1 = client.post("/invoices/generate", json={}, headers=h).get_json()
     assert r1["created"] >= 1
@@ -24,7 +26,8 @@ def test_monthly_invoices_are_generated_once_and_only_when_due(client, world, au
     # a lease that starts after this month's due date is not billed until next month
     t2 = client.post("/tenants", json={"name": "Kim", "email": "kim@t.com", "password": "Passw0rd!long"}, headers=h).get_json()
     u2 = client.post(f"/properties/{pid}/units", json={"unit_number": "2", "monthly_rent": 800}, headers=h).get_json()[0]
-    client.post(f"/units/{u2['id']}/assign", json={"tenant_id": t2["id"], "start_date": (date.today() + timedelta(days=5)).isoformat()}, headers=h)
+    r = client.post(f"/units/{u2['id']}/assign", json={"tenant_id": t2["id"], "start_date": (date.today() + timedelta(days=5)).isoformat()}, headers=h)
+    sign_lease(client, h, r.get_json()["lease_id"])
     client.post("/invoices/generate", json={}, headers=h)
     assert M.RentInvoice.query.filter_by(tenant_id=t2["id"]).count() == 0
     assert client.post("/invoices/generate", json={"month": "nope"}, headers=h).status_code == 400

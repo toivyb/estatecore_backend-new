@@ -75,6 +75,7 @@ export default function TenantDetailScreen({ route, navigation }) {
           <Row label="Lease Start" value={tenant.active_lease?.start_date} />
           <Row label="Lease End" value={tenant.active_lease?.end_date || (tenant.active_lease ? 'Month-to-month' : null)} />
           <Row label="Rent/mo" value={tenant.monthly_rent != null ? `$${Number(tenant.monthly_rent).toLocaleString()}` : null} />
+          <Row label="Rent status" value={tenant.rent_status === 'late' ? `LATE ${tenant.days_late} day(s), $${Number(tenant.overdue_balance).toLocaleString()} overdue` : tenant.rent_status === 'partial' ? 'Part paid' : tenant.rent_status === 'due_soon' ? 'Due soon' : 'Up to date'} />
           <Row label="Balance" value={tenant.balance != null ? `$${Number(tenant.balance).toLocaleString()}` : null} />
         </View>
 

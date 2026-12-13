@@ -6,6 +6,17 @@ import {
 } from 'react-native';
 import { portalService } from '../api/services';
 import { authService } from '../api/AuthService';
+import FormModal from '../components/FormModal';
+import { Chips } from '../components/Pickers';
+
+const STATUS = {
+  late:     { label: 'LATE',       color: '#f87171' },
+  partial:  { label: 'PART PAID',  color: '#f59e0b' },
+  due_soon: { label: 'DUE SOON',   color: '#f59e0b' },
+  upcoming: { label: 'UPCOMING',   color: '#4f8ef7' },
+  paid:     { label: 'PAID',       color: '#34d399' },
+};
+const money = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function TenantHomeScreen({ navigation }) {
   const [profile, setProfile] = useState(null);
@@ -16,9 +27,25 @@ export default function TenantHomeScreen({ navigation }) {
   const [modalVisible, setModalVisible] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('auto');
   const [submitting, setSubmitting] = useState(false);
+  const [payFor, setPayFor] = useState(null);   // invoice being paid
 
   const asList = (x) => (Array.isArray(x) ? x : x?.items || []);
+
+  const reloadInvoices = async () => {
+    const raw = asList(await portalService.getInvoices(true));
+    setUnpaid(raw);
+    setProfile(p => ({ ...p, balance: raw.reduce((sum, i) => sum + Number(i.balance ?? i.total_due ?? 0), 0) }));
+  };
+
+  const payAhead = async () => {
+    try {
+      const r = await portalService.payAhead();
+      await reloadInvoices();
+      Alert.alert(r.created ? 'Next month is ready to pay' : 'Nothing new to create', r.created ? `The ${r.month} rent invoice is now in your list.` : `The ${r.month} invoice already exists or your lease doesn't cover it.`);
+    } catch (err) { Alert.alert('Could not create it', err.message); }
+  };
 
   const loadRequests = async () => setMyRequests(asList(await portalService.getMaintenance()));
 
@@ -32,7 +59,7 @@ export default function TenantHomeScreen({ navigation }) {
           portalService.getPayments().catch(() => []),
           portalService.getMaintenance().catch(() => []),
         ]);
-        const balance = asList(unpaidRaw).reduce((sum, i) => sum + Number(i.total_due ?? i.amount_due ?? 0), 0);
+        const balance = asList(unpaidRaw).reduce((sum, i) => sum + Number(i.balance ?? i.total_due ?? i.amount_due ?? 0), 0);
         setUnpaid(asList(unpaidRaw));
         setProfile({ ...me, unit: me.lease?.unit, balance });
         setPayments(asList(pay));
@@ -50,27 +77,17 @@ export default function TenantHomeScreen({ navigation }) {
     if (!description.trim()) return Alert.alert('Enter a description');
     setSubmitting(true);
     try {
-      await portalService.submitMaintenance({ title: title.trim() || 'Maintenance Request', description: description.trim() });
+      await portalService.submitMaintenance({ title: title.trim() || 'Maintenance Request', description: description.trim(), category: category !== 'auto' ? category : undefined });
       Alert.alert('✓ Request submitted');
       setModalVisible(false);
       setTitle('');
       setDescription('');
+      setCategory('auto');
       await loadRequests();
     } catch (err) {
       Alert.alert('Error', err.message);
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const payNow = async () => {
-    const invoice = unpaid[0];
-    if (!invoice) return;
-    try {
-      const { checkout_url } = await portalService.startCardPayment(invoice.id);
-      await Linking.openURL(checkout_url);
-    } catch (err) {
-      Alert.alert('Card payment unavailable', err.message);
     }
   };
 
@@ -80,6 +97,31 @@ export default function TenantHomeScreen({ navigation }) {
 
   return (
     <>
+      <FormModal
+        visible={!!payFor}
+        title={payFor ? `Pay rent due ${payFor.due_date}` : ''}
+        submitLabel="Pay"
+        initialValues={payFor ? { amount: String(payFor.balance), method: 'card' } : {}}
+        fields={[
+          { key: 'amount', label: payFor ? `Amount (you owe ${money(payFor.balance)}; pay all or part)` : 'Amount', keyboard: 'numeric', required: true },
+          { key: 'method', label: 'How', type: 'custom', render: (v, set) => (
+            <Chips value={v || 'card'} onChange={set} options={[{ key: 'card', label: 'Card' }, { key: 'cash', label: 'Cash' }, { key: 'bank_transfer', label: 'Bank transfer' }]} />) },
+        ]}
+        onClose={() => setPayFor(null)}
+        onSubmit={async (v) => {
+          const amount = parseFloat(v.amount);
+          if (!(amount > 0)) throw new Error('Enter an amount');
+          if (amount > payFor.balance + 0.004) throw new Error(`That is more than the ${money(payFor.balance)} you owe`);
+          if ((v.method || 'card') === 'card') {
+            const { checkout_url } = await portalService.startCardPayment(payFor.id, amount);
+            await Linking.openURL(checkout_url);
+          } else {
+            await portalService.payInvoice(payFor.id, { method: v.method, amount });
+            Alert.alert('Payment noted', 'Your property manager will confirm it once they receive the money.');
+            await reloadInvoices();
+          }
+        }}
+      />
       <View style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.headerTitle}>My Home</Text>
@@ -99,12 +141,31 @@ export default function TenantHomeScreen({ navigation }) {
             <Text style={[styles.balanceValue, { color: profile?.balance > 0 ? '#f87171' : '#34d399' }]}>
               {profile?.balance != null ? `$${Number(profile.balance).toLocaleString()}` : '—'}
             </Text>
-            {profile?.balance > 0 && (
-              <TouchableOpacity style={styles.newBtn} onPress={payNow}>
-                <Text style={styles.newBtnText}>Pay balance by card</Text>
-              </TouchableOpacity>
-            )}
           </View>
+
+          {/* Invoices */}
+          <Text style={styles.sectionLabel}>Rent</Text>
+          {unpaid.length === 0 ? <Text style={styles.empty}>Nothing due. You're all paid up.</Text> : unpaid.map((inv) => {
+            const st = STATUS[inv.status] || STATUS.upcoming;
+            return (
+              <View key={inv.id} style={[styles.balanceCard, { borderLeftColor: st.color, marginBottom: 10 }]}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={styles.balanceLabel}>Due {inv.due_date}</Text>
+                  <Text style={{ color: st.color, fontWeight: '700', fontSize: 12 }}>{st.label}{inv.status === 'late' ? ` · ${inv.days_late} day${inv.days_late === 1 ? '' : 's'}` : ''}</Text>
+                </View>
+                <Text style={[styles.balanceValue, { color: st.color }]}>{money(inv.balance)}</Text>
+                <Text style={styles.balanceLabel}>
+                  {money(inv.amount_due)} rent{inv.late_fees > 0 ? ` + ${money(inv.late_fees)} late fee` : ''}{inv.paid_so_far > 0 ? ` · ${money(inv.paid_so_far)} paid so far` : ''}
+                </Text>
+                <TouchableOpacity style={styles.newBtn} onPress={() => setPayFor(inv)}>
+                  <Text style={styles.newBtnText}>Pay</Text>
+                </TouchableOpacity>
+              </View>
+            );
+          })}
+          <TouchableOpacity style={[styles.newBtn, { alignSelf: 'flex-start', marginBottom: 14 }]} onPress={payAhead}>
+            <Text style={styles.newBtnText}>Pay next month ahead</Text>
+          </TouchableOpacity>
 
           {/* Recent Payments */}
           <Text style={styles.sectionLabel}>Recent Payments</Text>
@@ -163,6 +224,10 @@ export default function TenantHomeScreen({ navigation }) {
               onChangeText={setDescription}
               multiline
             />
+            <Text style={{ color: '#94a3b8', fontSize: 12, marginBottom: 6 }}>What kind of problem? (we send it to the right person)</Text>
+            <View style={{ marginBottom: 12 }}>
+              <Chips value={category} onChange={setCategory} options={['auto', 'plumbing', 'electrical', 'hvac', 'appliance', 'locksmith', 'pest', 'roofing', 'painting', 'landscaping', 'general'].map(t => ({ key: t, label: t === 'auto' ? 'Not sure' : t.charAt(0).toUpperCase() + t.slice(1) }))} />
+            </View>
             <View style={styles.modalBtns}>
               <TouchableOpacity style={styles.cancelBtn} onPress={() => setModalVisible(false)}>
                 <Text style={styles.cancelText}>Cancel</Text>

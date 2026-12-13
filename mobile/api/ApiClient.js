@@ -64,7 +64,11 @@ class ApiClient {
       },
       body: formData,
     });
-    if (!res.ok) throw new Error('Upload failed');
+    if (!res.ok) {
+      let msg = 'Upload failed';
+      try { const j = await res.json(); if (j && j.error) msg = j.error; } catch (e) {}
+      throw new Error(msg);
+    }
     return res.json();
   }
 }

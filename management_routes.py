@@ -379,8 +379,13 @@ def _plate_taken(org, plate, except_id=None):
 
 def _tenant_dict(t):
     lease = Lease.query.filter_by(tenant_id=t.id, is_active=True).first()
+    pending = None if lease else Lease.query.filter_by(tenant_id=t.id, status="pending_signature").first()
+    lease_status = "active" if lease else ("awaiting_signature" if pending else None)
+    lease = lease or pending
     prop = Property.query.get(lease.property_id) if lease else None
     return {
+        "lease_status":  lease_status,
+        "lease_id":      lease.id if lease else None,
         "property_id":   lease.property_id if lease else None,
         "property_name": prop.name if prop else None,
         "unit_number":   lease.unit_number if lease else None,
@@ -390,6 +395,7 @@ def _tenant_dict(t):
         "email":      t.email,
         "plate":      t.plate,
         "role":       t.role,
+        **__import__("rent_status").tenant_rent_summary(t.id),
         "org_id":     t.org_id,
         "created_at": t.created_at.isoformat(),
     }
@@ -554,10 +560,14 @@ def create_maintenance():
         status      = status_raw,
         photo_url   = None if is_internal(data.get("photo_url")) else data.get("photo_url"),
         created_at  = datetime.utcnow(),
+        category    = data.get("category"),
     )
     db.session.add(req)
+    db.session.flush()
+    from maintenance_dispatch import dispatch
+    sent = dispatch(req, prop.org_id)
     db.session.commit()
-    return jsonify(_maint_dict(req)), 201
+    return jsonify({**_maint_dict(req), "dispatch": sent}), 201
 
 
 @mgmt_bp.route("/maintenance/<int:rid>", methods=["PUT", "PATCH"])
@@ -577,6 +587,8 @@ def update_maintenance(rid):
         req.description = data["description"].strip()
     if "photo_url" in data and not is_internal(data["photo_url"]):
         req.photo_url = data["photo_url"]
+    if data.get("category") in __import__("maintenance_dispatch").TRADES:
+        req.category = data["category"]
     if "status" in data:
         mapped = _norm_status(data["status"])
         if not mapped:
@@ -657,6 +669,10 @@ def _maint_dict(r):
         "status":      _status_slug(r.status),   # mobile expects 'open'/'in_progress'/'resolved'
         "status_raw":  r.status,                 # human-readable for display
         "unit":        lease.unit_number if lease else None,
+        "category":    r.category,
+        "assigned_staff_id": r.assigned_staff_id,
+        "assigned_to": r.assigned_staff.name if r.assigned_staff else None,
+        "assigned_trade": r.assigned_staff.trade if r.assigned_staff else None,
         "photo_url":   signed_url(r.photo_url),
         "created_at":  r.created_at.isoformat(),
     }
@@ -776,7 +792,9 @@ def mark_invoice_paid(iid):
 
 
 def _invoice_dict(i):
+    from rent_status import invoice_state
     return {
+        **invoice_state(i),
         "id":          i.id,
         "tenant_id":   i.tenant_id,
         "property_id": i.property_id,
@@ -858,7 +876,9 @@ def confirm_payment(pid):
     if action == "confirm" and pay.invoice_id:
         inv = RentInvoice.query.get(pay.invoice_id)
         if inv:
-            inv.is_paid = True
+            from payments.stripe_routes import confirmed_paid
+            db.session.flush()
+            inv.is_paid = confirmed_paid(inv) + 0.005 >= float(inv.amount_due)   # a part-payment leaves it open
 
     # Notify tenant
     tenant_id = pay.tenant_id

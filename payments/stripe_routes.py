@@ -154,7 +154,15 @@ def create_checkout_session():
     owed = remaining_due(invoice)
     if owed <= 0.004:                       # fully covered by cash/earlier payments but not yet flagged paid
         return jsonify({"error": "Nothing is owed on this invoice", "code": "ALREADY_COVERED"}), 409
-    amount_cents = int(round(owed * 100))   # charge the REMAINING balance, not the original invoice amount
+    pay_amount = owed                       # default: the REMAINING balance, not the original invoice amount
+    if data.get("amount") not in (None, ""):
+        try:
+            pay_amount = round(float(data["amount"]), 2)
+        except (TypeError, ValueError):
+            return jsonify({"error": "amount must be a number"}), 400
+        if pay_amount < 1.0 or pay_amount > owed + 0.004:
+            return jsonify({"error": f"Pay between $1.00 and the ${owed:.2f} still owed", "code": "BAD_AMOUNT"}), 422
+    amount_cents = int(round(pay_amount * 100))
     fee = _platform_fee_cents(amount_cents)
     pi_data = {"application_fee_amount": fee} if fee else {}
 
@@ -174,14 +182,14 @@ def create_checkout_session():
             payment_intent_data={**pi_data, "metadata": {"invoice_id": str(invoice.id), "org_id": str(org.id)}},
             success_url=f"{base_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
             cancel_url=f"{base_url}/payment/cancelled",
-            metadata={"invoice_id": str(invoice.id), "tenant_id": str(invoice.tenant_id), "org_id": str(org.id)},
+            metadata={"invoice_id": str(invoice.id), "tenant_id": str(invoice.tenant_id), "org_id": str(org.id), "amount_cents": str(amount_cents)},
             stripe_account=org.stripe_account_id,
         )
     except stripe.StripeError as e:
         current_app.logger.warning("Checkout creation failed: %s", e)
         return jsonify({"error": "Could not create the payment session"}), 502
 
-    return jsonify({"checkout_url": session.url, "session_id": session.id, "amount": owed})
+    return jsonify({"checkout_url": session.url, "session_id": session.id, "amount": pay_amount, "remaining_after": round(owed - pay_amount, 2)})
 
 
 # ── Stripe Webhooks ───────────────────────────────────────────────────────────
@@ -337,8 +345,10 @@ def _handle_payment_success(session, account_id):
         return  # this checkout session was already recorded (partial payments leave the invoice unpaid)
 
     amount_total_cents = int(session.get("amount_total") or 0)
-    expected_cents = int(round(remaining_due(invoice) * 100))   # the balance at the time of payment
-    if (session.get("currency") or "usd").lower() != "usd" or amount_total_cents != expected_cents:
+    remaining_cents = int(round(remaining_due(invoice) * 100))   # the balance at the time of payment
+    asked = (session.get("metadata") or {}).get("amount_cents")
+    expected_cents = int(asked) if asked and str(asked).isdigit() else remaining_cents   # partial payments name their amount
+    if (session.get("currency") or "usd").lower() != "usd" or amount_total_cents != expected_cents or amount_total_cents > remaining_cents:
         current_app.logger.error(
             f"Stripe amount mismatch on invoice #{invoice.id}: got {amount_total_cents}c, expected {expected_cents}c"
         )

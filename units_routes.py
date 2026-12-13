@@ -16,15 +16,23 @@ def _active_lease(unit):
     return Lease.query.filter_by(property_id=unit.property_id, unit_number=unit.unit_number, is_active=True).first()
 
 
-def unit_dict(u, lease=None):
+def _pending_lease(unit):
+    """A lease that reserves the unit but is not signed yet."""
+    return Lease.query.filter_by(property_id=unit.property_id, unit_number=unit.unit_number, status="pending_signature").first()
+
+
+def unit_dict(u, lease=None, pending=None):
     lease = lease if lease is not None else _active_lease(u)
-    tenant = User.query.get(lease.tenant_id) if lease else None
+    if pending is None and lease is None:
+        pending = _pending_lease(u)
+    tenant = User.query.get(lease.tenant_id) if lease else (User.query.get(pending.tenant_id) if pending else None)
     return {
+        "reserved": pending is not None, "pending_lease_id": pending.id if pending else None,
         "id": u.id, "property_id": u.property_id, "unit_number": u.unit_number,
         "monthly_rent": float(u.monthly_rent or 0), "bedrooms": u.bedrooms, "bathrooms": u.bathrooms, "sqft": u.sqft,
         "occupied": lease is not None,
         "tenant_id": tenant.id if tenant else None, "tenant_name": tenant.name if tenant else None,
-        "lease_id": lease.id if lease else None,
+        "lease_id": lease.id if lease else (pending.id if pending else None),
         "lease_rent": float(lease.monthly_rent) if lease else None,
     }
 
@@ -47,6 +55,9 @@ def assign_unit(unit, tenant, user, data):
     """
     if _active_lease(unit):
         return jsonify({"error": "That unit is already occupied. Move the current tenant out first.", "code": "UNIT_OCCUPIED"}), 409
+    held = _pending_lease(unit)
+    if held and held.tenant_id != tenant.id:
+        return jsonify({"error": "That unit is reserved for a tenant who hasn't returned a signed lease yet.", "code": "UNIT_RESERVED"}), 409
     try:
         rent = float(data.get("monthly_rent") if data.get("monthly_rent") not in (None, "") else unit.monthly_rent)
         start = date.fromisoformat(data["start_date"]) if data.get("start_date") else date.today()
@@ -55,16 +66,15 @@ def assign_unit(unit, tenant, user, data):
         return jsonify({"error": "monthly_rent must be a number and start_date YYYY-MM-DD"}), 400
     if rent <= 0:
         return jsonify({"error": "Set a monthly rent on the unit (or pass monthly_rent) before assigning a tenant."}), 400
-    old = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
-    if old:                                   # a tenant lives in one unit at a time
-        old.is_active = False
-        old.end_date = start
+    for stale in Lease.query.filter_by(tenant_id=tenant.id, status="pending_signature").all():
+        stale.status, stale.is_active = "cancelled", False        # one pending lease per tenant
+    # The tenant's current lease (if any) keeps running until the NEW lease is signed.
     lease = Lease(tenant_id=tenant.id, property_id=unit.property_id, unit_number=unit.unit_number,
-                  monthly_rent=rent, deposit_amount=deposit, start_date=start, is_active=True,
-                  org_id=unit.org_id or ensure_org(user))
+                  monthly_rent=rent, deposit_amount=deposit, start_date=start, is_active=False,
+                  status="pending_signature", org_id=unit.org_id or ensure_org(user))
     db.session.add(lease)
-    db.session.add(Notification(user_id=tenant.id, title="Lease Created", type="info", is_read=False,
-                                body=f"You've been set up in unit {unit.unit_number}. Monthly rent: ${rent:.2f}.",
+    db.session.add(Notification(user_id=tenant.id, title="Lease ready for signature", type="info", is_read=False,
+                                body=f"Unit {unit.unit_number} is reserved for you at ${rent:.2f}/month. Move-in starts once your signed lease is on file.",
                                 created_at=datetime.utcnow()))
     return None
 
@@ -78,7 +88,8 @@ def list_units(pid):
     units = Unit.query.filter_by(property_id=pid).all()
     units.sort(key=lambda u: (0, int(u.unit_number)) if u.unit_number.isdigit() else (1, u.unit_number))
     leases = {l.unit_number: l for l in Lease.query.filter_by(property_id=pid, is_active=True).all()}
-    return jsonify([unit_dict(u, leases.get(u.unit_number)) for u in units])
+    pend = {l.unit_number: l for l in Lease.query.filter_by(property_id=pid, status="pending_signature").all()}
+    return jsonify([unit_dict(u, leases.get(u.unit_number), pend.get(u.unit_number)) for u in units])
 
 
 @units_bp.route("/properties/<int:pid>/units", methods=["POST"])
@@ -165,8 +176,8 @@ def update_unit(uid):
 def delete_unit(uid):
     user = get_current_user()
     u = org_scope(Unit.query, Unit, user).filter_by(id=uid).first_or_404()
-    if _active_lease(u):
-        return jsonify({"error": "This unit has a tenant. Move them out first.", "code": "UNIT_OCCUPIED"}), 409
+    if _active_lease(u) or _pending_lease(u):
+        return jsonify({"error": "This unit has a tenant (or a reservation). Move them out first.", "code": "UNIT_OCCUPIED"}), 409
     prop = Property.query.get(u.property_id)
     db.session.delete(u)
     db.session.flush()
@@ -204,8 +215,14 @@ def unassign(uid):
     u = org_scope(Unit.query, Unit, user).filter_by(id=uid).first_or_404()
     lease = _active_lease(u)
     if not lease:
+        held = _pending_lease(u)
+        if held:                                   # cancel a reservation that was never signed
+            held.status, held.is_active = "cancelled", False
+            db.session.commit()
+            return jsonify(unit_dict(u, None, None))
         return jsonify({"error": "This unit is already vacant"}), 409
     lease.is_active = False
+    lease.status = "ended"
     lease.end_date = date.today()
     db.session.commit()
     return jsonify(unit_dict(u, None))

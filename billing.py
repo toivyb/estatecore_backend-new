@@ -19,7 +19,7 @@ def due_date_for(month_start):
     return date(month_start.year, month_start.month, day)
 
 
-def generate_monthly_invoices(month=None, org_id=None):
+def generate_monthly_invoices(month=None, org_id=None, tenant_id=None):
     """Create this month's invoices. Returns {"created": n, "skipped_existing": n, "skipped_other": n}."""
     from integrations_routes import is_shadow
     today = date.today()
@@ -30,6 +30,8 @@ def generate_monthly_invoices(month=None, org_id=None):
     q = Lease.query.filter_by(is_active=True)
     if org_id is not None:
         q = q.filter_by(org_id=org_id)
+    if tenant_id is not None:
+        q = q.filter_by(tenant_id=tenant_id)
     out = {"created": 0, "skipped_existing": 0, "skipped_other": 0}
     for lease in q.all():
         if (lease.org_id and is_shadow(lease.org_id)) or not lease.monthly_rent or lease.monthly_rent <= 0:

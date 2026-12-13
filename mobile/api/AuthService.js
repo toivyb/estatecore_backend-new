@@ -11,7 +11,7 @@ let _base = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
 if (typeof window !== 'undefined' && window.location && window.location.hostname) {
   const host = window.location.hostname;
   const isLocalUrl = !_base || /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(_base);
-  if (isLocalUrl && host !== 'localhost' && host !== '127.0.0.1') _base = `${window.location.protocol}//${host}:5000`;
+  if (isLocalUrl) _base = `${window.location.protocol}//${host}:5000`;   // works for localhost on the PC too, not only other devices
 }
 const BASE_URL   = _base;
 const PROJECT_ID = 'a0657e1e-6e40-471f-a6cb-d5facefda687';

@@ -1,3 +1,4 @@
+from tests.conftest import sign_lease
 from tests.conftest import login
 
 
@@ -45,6 +46,10 @@ def test_tenant_affiliated_with_property_unit_and_rent(client, world, auth):
     assert t["property_name"] == "Maple Court"
     listed = [x for x in client.get("/tenants", headers=h).get_json() if x["id"] == t["id"]][0]
     assert listed["unit_number"] == "1" and listed["property_id"] == pid
+    assert t["lease_status"] == "awaiting_signature"
+    units = client.get(f"/properties/{pid}/units", headers=h).get_json()
+    assert units[0]["reserved"] and not units[0]["occupied"]          # reserved, not moved in
+    sign_lease(client, h, t["lease_id"])
     units = client.get(f"/properties/{pid}/units", headers=h).get_json()
     assert units[0]["occupied"] and units[0]["tenant_name"] == "Sam"
     assert client.get("/properties", headers=h).get_json()[-1]["occupied_units"] >= 1
@@ -56,7 +61,9 @@ def test_tenant_affiliated_with_property_unit_and_rent(client, world, auth):
     # move out, then the next tenant can take it at the unit's rent
     assert client.post(f"/units/{u1['id']}/unassign", headers=h).get_json()["occupied"] is False
     r = client.post(f"/units/{u1['id']}/assign", json={"tenant_id": other["id"]}, headers=h)
-    assert r.status_code == 201 and r.get_json()["lease_rent"] == 1350.0
+    assert r.status_code == 201 and r.get_json()["reserved"] is True
+    sign_lease(client, h, r.get_json()["lease_id"])
+    assert client.get(f"/properties/{pid}/units", headers=h).get_json()[0]["lease_rent"] == 1350.0
 
 
 def test_assign_needs_a_rent_and_units_are_org_isolated(client, world, auth):

@@ -4,7 +4,8 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   ActivityIndicator, Alert, TextInput, Modal,
 } from 'react-native';
-import { maintenanceService } from '../api/services';
+import { maintenanceService, staffService } from '../api/services';
+import ChoiceModal from '../components/ChoiceModal';
 
 const STATUS_OPTIONS = ['open', 'in_progress', 'resolved', 'closed'];
 
@@ -16,6 +17,7 @@ export default function MaintenanceDetailScreen({ route, navigation }) {
   const [newStatus, setNewStatus] = useState(initial.status);
   const [notes, setNotes] = useState('');
   const [updating, setUpdating] = useState(false);
+  const [pickStaff, setPickStaff] = useState(null);   // list of staff while choosing
 
   useEffect(() => {
     navigation.setOptions({ title: 'Request #' + initial.id });
@@ -40,6 +42,19 @@ export default function MaintenanceDetailScreen({ route, navigation }) {
     }
   };
 
+  const openReassign = async () => {
+    try { const d = await staffService.list(); setPickStaff((d.staff || []).filter(x => x.is_active)); }
+    catch (e) { Alert.alert('Error', e.message); }
+  };
+  const assignTo = async (staffId) => {
+    setPickStaff(null);
+    try {
+      const out = await maintenanceService.assign(req.id, staffId ? { staff_id: staffId } : {});
+      setReq(await maintenanceService.getById(req.id));
+      Alert.alert(out.assigned_to ? `Sent to ${out.assigned_to}` : 'Nobody to send it to', out.assigned_to ? (out.emailed ? 'They were emailed.' : 'Email is not set up yet, so they were not emailed.') : 'Add a person for this trade under Staff.');
+    } catch (e) { Alert.alert('Could not assign', e.message); }
+  };
+
   const Row = ({ label, value }) => (
     <View style={styles.row}>
       <Text style={styles.rowLabel}>{label}</Text>
@@ -54,10 +69,22 @@ export default function MaintenanceDetailScreen({ route, navigation }) {
 
   return (
     <>
+      <ChoiceModal
+        visible={!!pickStaff}
+        title="Assign to"
+        subtitle="They are emailed right away"
+        emptyText="No staff yet. Add them under Maintenance > Staff."
+        items={[{ key: 'auto', label: 'Pick automatically by trade' }, ...(pickStaff || []).map(x => ({ key: String(x.id), label: x.name, sub: `${x.trade} · ${x.open_jobs} open` }))]}
+        onClose={() => setPickStaff(null)}
+        onPick={(it) => assignTo(it.key === 'auto' ? null : parseInt(it.key, 10))}
+      />
       <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Request Details</Text>
           <Row label="Unit" value={req.unit} />
+          <Row label="Type" value={req.category} />
+          <Row label="Assigned to" value={req.assigned_to ? `${req.assigned_to} (${req.assigned_trade})` : 'Nobody yet'} />
+          <TouchableOpacity onPress={openReassign} style={{ marginTop: 8 }}><Text style={{ color: '#4f8ef7', fontWeight: '600' }}>{req.assigned_to ? 'Reassign' : 'Assign someone'}</Text></TouchableOpacity>
           <Row label="Submitted" value={req.created_at?.slice(0, 10)} />
           <View style={styles.row}>
             <Text style={styles.rowLabel}>Priority</Text>

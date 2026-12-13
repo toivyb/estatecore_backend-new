@@ -199,8 +199,25 @@ class MaintenanceRequest(db.Model):
     status = db.Column(db.String(50), default="Pending")  # Pending, In Progress, Resolved
     photo_url = db.Column(db.String(512), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    category = db.Column(db.String(32), nullable=True)               # plumbing, electrical, hvac...
+    assigned_staff_id = db.Column(db.Integer, db.ForeignKey("maintenance_staff.id"), nullable=True)
+    assigned_at = db.Column(db.DateTime, nullable=True)
 
     tenant = db.relationship("User", backref="maintenance_requests")
+    assigned_staff = db.relationship("MaintenanceStaff", foreign_keys=[assigned_staff_id])
+
+
+class MaintenanceStaff(db.Model):
+    """A repair person (plumber, electrician...). Contacted by email when a matching issue comes in."""
+    __tablename__ = "maintenance_staff"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    email = db.Column(db.String(255), nullable=False)
+    phone = db.Column(db.String(40))
+    trade = db.Column(db.String(32), nullable=False, default="general")
+    is_active = db.Column(db.Boolean, default=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class Organization(db.Model):
@@ -347,11 +364,17 @@ class Lease(db.Model):
     end_date        = db.Column(db.Date,    nullable=True)   # None = month-to-month
     is_active       = db.Column(db.Boolean, default=True)
     notes           = db.Column(db.Text,    nullable=True)
+    # pending_signature -> active (once the signed lease is uploaded) -> ended. Only 'active' leases bill,
+    # open gates or count as occupied; a pending one just reserves the unit.
+    status          = db.Column(db.String(20), default="active", server_default="active")
+    signed_doc_path = db.Column(db.String(512), nullable=True)      # /uploads/leases/... (private, signed URLs only)
+    signed_at       = db.Column(db.DateTime, nullable=True)
+    signed_by       = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)   # who uploaded it
     # Multi-tenancy: denormalised from property for fast scoped queries
     org_id          = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at      = db.Column(db.DateTime, default=datetime.utcnow)
 
-    tenant   = db.relationship("User",     backref="leases")
+    tenant   = db.relationship("User",     backref="leases", foreign_keys=[tenant_id])
     property = db.relationship("Property", backref="leases")
 
     def __repr__(self):

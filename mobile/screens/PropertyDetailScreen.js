@@ -7,6 +7,7 @@ import { propertyService, unitService, tenantService } from '../api/services';
 import FormModal from '../components/FormModal';
 import ChoiceModal from '../components/ChoiceModal';
 import { confirmAction } from '../utils/confirm';
+import { pickAndUploadLease } from '../utils/uploadLease';
 
 export default function PropertyDetailScreen({ route, navigation }) {
   const { property: initial } = route.params;
@@ -24,6 +25,12 @@ export default function PropertyDetailScreen({ route, navigation }) {
     const [u, p] = await Promise.all([propertyService.getUnits(initial.id), propertyService.getById(initial.id)]);
     setUnits(Array.isArray(u) ? u : u.units || []);
     setProperty(p);
+  };
+  const uploadFor = async (u) => {
+    try {
+      const r = await pickAndUploadLease(u.pending_lease_id || u.lease_id);
+      if (r) { Alert.alert('Signed lease saved', `${u.tenant_name} is now moved in.`); await reloadUnits(); }
+    } catch (e) { Alert.alert('Could not upload', e.message); }
   };
   const openAssign = async (u) => {
     try { const t = await tenantService.getAll(); setTenantChoices(Array.isArray(t) ? t : t.tenants || []); setAssignTo(u); }
@@ -98,7 +105,7 @@ export default function PropertyDetailScreen({ route, navigation }) {
                 {u.occupied ? u.tenant_name : 'No tenant'}{u.bedrooms != null ? ` · ${u.bedrooms} bd` : ''}
               </Text>
             </View>
-            <Text style={[styles.unitStatus, { color: u.occupied ? '#34d399' : '#f87171' }]}>{u.occupied ? 'Occupied' : 'Vacant'}</Text>
+            <Text style={[styles.unitStatus, { color: u.occupied ? '#34d399' : u.reserved ? '#f59e0b' : '#f87171' }]}>{u.occupied ? 'Occupied' : u.reserved ? 'Awaiting lease' : 'Vacant'}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -148,11 +155,14 @@ export default function PropertyDetailScreen({ route, navigation }) {
       <ChoiceModal
         visible={!!sheet}
         title={sheet ? `Unit ${sheet.unit_number}` : ''}
-        subtitle={sheet ? `$${Number(sheet.monthly_rent).toLocaleString()}/mo · ${sheet.occupied ? sheet.tenant_name : 'Vacant'}` : ''}
+        subtitle={sheet ? `$${Number(sheet.monthly_rent).toLocaleString()}/mo · ${sheet.occupied ? sheet.tenant_name : sheet.reserved ? `Reserved for ${sheet.tenant_name}, waiting for signed lease` : 'Vacant'}` : ''}
         items={sheet ? [
+          ...(sheet.reserved ? [{ key: 'sign', label: 'Upload signed lease', sub: `Moves ${sheet.tenant_name} in` }] : []),
           sheet.occupied
             ? { key: 'out', label: 'Move tenant out', sub: `Ends ${sheet.tenant_name}'s lease today` }
-            : { key: 'assign', label: 'Assign a tenant', sub: 'Pick from your tenants' },
+            : sheet.reserved
+              ? { key: 'out', label: 'Cancel reservation', sub: `Releases the unit` }
+              : { key: 'assign', label: 'Assign a tenant', sub: 'Pick from your tenants (signed lease required)' },
           { key: 'edit', label: 'Edit rent / number' },
           { key: 'delete', label: 'Delete unit', danger: true },
         ] : []}
@@ -161,6 +171,7 @@ export default function PropertyDetailScreen({ route, navigation }) {
           const u = sheet; setSheet(null);
           if (it.key === 'edit') setUnitForm({ mode: 'edit', unit: u });
           if (it.key === 'assign') openAssign(u);
+          if (it.key === 'sign') uploadFor(u);
           if (it.key === 'out') confirmAction('Move out', `End ${u.tenant_name}'s lease for unit ${u.unit_number}?`, async () => {
             try { await unitService.unassign(u.id); await reloadUnits(); } catch (e) { Alert.alert('Could not move out', e.message); }
           }, 'Move out');
@@ -179,7 +190,11 @@ export default function PropertyDetailScreen({ route, navigation }) {
         onClose={() => setAssignTo(null)}
         onPick={async (it) => {
           const u = assignTo; setAssignTo(null);
-          try { await unitService.assign(u.id, { tenant_id: parseInt(it.key, 10) }); await reloadUnits(); }
+          try {
+            const r = await unitService.assign(u.id, { tenant_id: parseInt(it.key, 10) });
+            await reloadUnits();
+            confirmAction('Unit reserved', 'The tenant moves in once their signed lease is uploaded. Upload it now?', () => uploadFor(r), 'Upload lease');
+          }
           catch (e) { Alert.alert('Could not assign', e.message); }
         }}
       />

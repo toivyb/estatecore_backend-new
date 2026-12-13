@@ -95,3 +95,15 @@ def isolated_model_dir(tmp_path, monkeypatch):
     from ai_modules.ml import core
     monkeypatch.setattr(core, "MODEL_DIR", str(tmp_path / "models"))
     core._cache.clear()
+
+
+PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+
+
+def sign_lease(client, headers, lease_id):
+    """Upload a signed lease so the pending lease becomes active (the tenant moves in)."""
+    import io
+    r = client.post(f"/leases/{lease_id}/document", data={"file": (io.BytesIO(PDF), "lease.pdf")},
+                    headers=headers, content_type="multipart/form-data")
+    assert r.status_code == 201, r.get_data(as_text=True)
+    return r.get_json()

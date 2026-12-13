@@ -12,6 +12,8 @@ import FormModal from '../components/FormModal';
 import ChoiceModal from '../components/ChoiceModal';
 import { ListPicker } from '../components/Pickers';
 import { confirmAction } from '../utils/confirm';
+import { pickAndUploadLease } from '../utils/uploadLease';
+import { Linking } from 'react-native';
 
 const daysUntil = (dateStr) => {
   if (!dateStr) return null;
@@ -26,7 +28,8 @@ const LeaseCard = ({ item, onPress }) => {
     : 'Month-to-month';
 
   let badge = null;
-  if (days !== null && days <= 30 && days >= 0) {
+  if (item.status === 'pending_signature') badge = { label: 'Awaiting signed lease', color: '#f59e0b' };
+  else if (days !== null && days <= 30 && days >= 0) {
     badge = { label: `Expires in ${days}d`, color: '#f59e0b' };
   } else if (days !== null && days < 0) {
     badge = { label: 'Expired', color: '#f87171' };
@@ -55,6 +58,7 @@ const LeaseCard = ({ item, onPress }) => {
 export default function LeasesScreen({ navigation }) {
   const [leases,    setLeases]    = useState([]);
   const [expiring,  setExpiring]  = useState([]);
+  const [awaiting,  setAwaiting]  = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [tab,       setTab]       = useState('active');
   const [sheet,     setSheet]     = useState(null);   // lease whose action menu is open
@@ -65,12 +69,14 @@ export default function LeasesScreen({ navigation }) {
   const load = useCallback(async (pull = false) => {
     if (pull) setRefreshing(true);
     try {
-      const [all, exp] = await Promise.all([
+      const [all, exp, pend] = await Promise.all([
         leaseService.getAll(),
         leaseService.getExpiring(30),
+        leaseService.getByStatus('pending_signature'),
       ]);
       setLeases(all);
       setExpiring(exp);
+      setAwaiting(pend);
     } catch (e) {
       console.error(e);
     } finally {
@@ -93,6 +99,13 @@ export default function LeasesScreen({ navigation }) {
     } catch (e) { Alert.alert('Error', e.message); }
   };
 
+  const uploadFor = async (l) => {
+    try {
+      const r = await pickAndUploadLease(l.id);
+      if (r) { Alert.alert('Signed lease saved', `${l.tenant_name} is moved in.`); load(); }
+    } catch (e) { Alert.alert('Could not upload', e.message); }
+  };
+
   const billNow = () => confirmAction('Create invoices', 'Create this month\'s rent invoices for every active lease? Leases already billed are skipped.', async () => {
     try {
       const r = await billingService.generate();
@@ -100,7 +113,7 @@ export default function LeasesScreen({ navigation }) {
     } catch (e) { Alert.alert('Could not create invoices', e.message); }
   }, 'Create');
 
-  const data = tab === 'expiring' ? expiring : leases;
+  const data = tab === 'expiring' ? expiring : tab === 'awaiting' ? awaiting : leases;
 
   return (
     <View style={styles.container}>
@@ -118,7 +131,7 @@ export default function LeasesScreen({ navigation }) {
 
       {/* Tabs */}
       <View style={styles.tabs}>
-        {['active', 'expiring'].map(t => (
+        {['active', 'awaiting', 'expiring'].map(t => (
           <TouchableOpacity
             key={t}
             style={[styles.tab, tab === t && styles.tabActive]}
@@ -126,7 +139,8 @@ export default function LeasesScreen({ navigation }) {
           >
             <Text style={[styles.tabText, tab === t && styles.tabTextActive]}>
               {t === 'active'
-                ? `All Leases (${leases.length})`
+                ? `Active (${leases.length})`
+                : t === 'awaiting' ? `✍️ Awaiting signature (${awaiting.length})`
                 : `⚠️ Expiring (${expiring.length})`}
             </Text>
           </TouchableOpacity>
@@ -160,11 +174,16 @@ export default function LeasesScreen({ navigation }) {
         visible={!!sheet}
         title={sheet ? `${sheet.tenant_name}` : ''}
         subtitle={sheet ? `${sheet.property || ''}${sheet.unit ? ' · Unit ' + sheet.unit : ''}` : ''}
-        items={[{ key: 'edit', label: 'Edit rent / end date' }, { key: 'end', label: 'End lease (move out)', danger: true }]}
+        items={sheet && sheet.status === 'pending_signature'
+          ? [{ key: 'sign', label: 'Upload signed lease', sub: 'The tenant moves in once it is on file' }, { key: 'end', label: 'Cancel this lease', danger: true }]
+          : [...(sheet && sheet.signed ? [{ key: 'view', label: 'View signed lease' }] : [{ key: 'sign', label: 'Upload signed lease' }]),
+             { key: 'edit', label: 'Edit rent / end date' }, { key: 'end', label: 'End lease (move out)', danger: true }]}
         onClose={() => setSheet(null)}
         onPick={(it) => {
           const l = sheet; setSheet(null);
           if (it.key === 'edit') setEdit(l);
+          else if (it.key === 'sign') uploadFor(l);
+          else if (it.key === 'view') leaseService.documentUrl(l.id).then(d => Linking.openURL(d.url)).catch(e => Alert.alert('Could not open', e.message));
           else confirmAction('End lease', `End ${l.tenant_name}'s lease? The unit becomes vacant.`, async () => {
             try { await leaseService.deactivate(l.id); load(); } catch (e) { Alert.alert('Could not end lease', e.message); }
           }, 'End lease');
@@ -188,7 +207,7 @@ export default function LeasesScreen({ navigation }) {
 
       <FormModal
         visible={creating}
-        title="New lease"
+        title="New lease (reserves the unit)"
         submitLabel="Create"
         initialValues={{ start_date: new Date().toISOString().slice(0, 10) }}
         fields={[
@@ -208,8 +227,9 @@ export default function LeasesScreen({ navigation }) {
           const body = { tenant_id: v.tenant_id, property_id: u.property_id, unit_number: u.unit_number, start_date: v.start_date.trim() };
           if ((v.end_date || '').trim()) body.end_date = v.end_date.trim();
           if ((v.monthly_rent || '').trim()) body.monthly_rent = parseFloat(v.monthly_rent);
-          await leaseService.create(body);
+          const made = await leaseService.create(body);
           load();
+          confirmAction('Signed lease needed', 'The tenant moves in once the signed lease is uploaded. Upload it now?', () => uploadFor(made), 'Upload lease');
         }}
       />
 

@@ -84,9 +84,12 @@ def lease_detail():
     tenant = _get_tenant()
     lease  = Lease.query.filter_by(tenant_id=tenant.id, is_active=True).first()
     if not lease:
-        return jsonify({"lease": None, "msg": "No active lease found"}), 200
+        held = Lease.query.filter_by(tenant_id=tenant.id, status="pending_signature").first()
+        return jsonify({"lease": None, "msg": "No active lease found",
+                        "pending": {"unit": held.unit_number, "monthly_rent": held.monthly_rent} if held else None}), 200
     prop = Property.query.get(lease.property_id)
     return jsonify({
+        "document_url": signed_url(lease.signed_doc_path) if lease.signed_doc_path else None,
         "id":           lease.id,
         "unit":         lease.unit_number,
         "property":     prop.name if prop else None,
@@ -118,7 +121,9 @@ def invoices():
         fee_total = sum(f.amount for f in fees)
         from payments.stripe_routes import confirmed_paid
         paid_so_far = confirmed_paid(inv)
+        from rent_status import invoice_state
         result.append({
+            **invoice_state(inv),
             "id":          inv.id,
             "amount_due":  inv.amount_due,
             "paid_so_far": paid_so_far,
@@ -129,6 +134,23 @@ def invoices():
             "created_at":  inv.created_at.isoformat(),
         })
     return jsonify(result)
+
+
+@portal_bp.route("/portal/invoices/upcoming", methods=["POST"])
+@jwt_required()
+def pay_ahead():
+    """Create next month's invoice now (for the tenant's own active lease) so it can be paid ahead of time."""
+    from datetime import date
+    from billing import generate_monthly_invoices
+    from integrations_routes import shadow_block
+    tenant = _get_tenant()
+    blocked = shadow_block(tenant.org_id, "Paying through EstateCore")
+    if blocked:
+        return blocked
+    today = date.today()
+    nxt = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+    out = generate_monthly_invoices(month=nxt, org_id=tenant.org_id, tenant_id=tenant.id)
+    return jsonify({**out, "month": nxt.strftime("%Y-%m")})
 
 
 # ─── Payment History ─────────────────────────────────────────────────────────
@@ -198,9 +220,9 @@ def pay_invoice(invoice_id):
     except (TypeError, ValueError):
         return jsonify({"error": "amount must be a number"}), 400
 
-    if amount < total_due:
+    if amount <= 0 or amount > total_due + 0.004:     # part-payments are welcome; overpaying one invoice is not
         return jsonify({
-            "error": "Payment rejected: amount is less than total due",
+            "error": f"Enter an amount between $0.01 and the ${total_due:.2f} still owed",
             "amount_due":  invoice.amount_due,
             "late_fees":   fee_total,
             "total_due":   total_due,
@@ -268,6 +290,8 @@ def list_maintenance():
         "status":      _status_slug(r.status),   # 'open' | 'in_progress' | 'resolved'
         "status_raw":  r.status,
         "photo_url":   signed_url(r.photo_url),
+        "category":    r.category,
+        "assigned_to": r.assigned_staff.name if r.assigned_staff else None,
         "created_at":  r.created_at.isoformat(),
     } for r in reqs])
 
@@ -304,8 +328,13 @@ def submit_maintenance():
         status      = "Pending",
         photo_url   = None if is_internal(data.get("photo_url")) else data.get("photo_url"),
         created_at  = datetime.utcnow(),
+        category    = data.get("category"),
     )
     db.session.add(req)
+    db.session.flush()
+    from maintenance_dispatch import dispatch
+    from models import Property as _P
+    sent = dispatch(req, _P.query.get(prop_id).org_id)
 
     # Notify the tenant that their request was received
     notif = Notification(
@@ -323,4 +352,6 @@ def submit_maintenance():
         "msg":        "Request submitted",
         "request_id": req.id,
         "status":     req.status,
+        "category":   req.category,
+        "assigned_to": sent["assigned_to"],
     }), 201

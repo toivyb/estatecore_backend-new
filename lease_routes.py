@@ -10,6 +10,9 @@ GET  /leases/expiring          — leases expiring in next 30 days (renewal aler
 """
 from datetime import date, datetime, timedelta
 
+import os
+import secrets
+
 from flask import Blueprint, request, jsonify, abort
 from flask_jwt_extended import jwt_required
 
@@ -43,6 +46,9 @@ def _serialize(lease):
         "start_date":   lease.start_date.isoformat(),
         "end_date":     lease.end_date.isoformat() if lease.end_date else None,
         "is_active":    lease.is_active,
+        "status":       lease.status or ("active" if lease.is_active else "ended"),
+        "signed":       bool(lease.signed_doc_path),
+        "signed_at":    lease.signed_at.isoformat() if lease.signed_at else None,
         "notes":        lease.notes,
         "created_at":   lease.created_at.isoformat(),
     }
@@ -54,7 +60,9 @@ def list_leases():
     user = _check_admin()
     active_only = request.args.get("active", "true").lower() == "true"
     q = org_scope(Lease.query, Lease, user)
-    if active_only:
+    if request.args.get("status"):
+        q = q.filter_by(status=request.args["status"])
+    elif active_only:
         q = q.filter_by(is_active=True)
     leases = q.order_by(Lease.end_date.asc().nullslast()).all()
     return jsonify([_serialize(l) for l in leases])
@@ -76,9 +84,9 @@ def create_lease():
     for f in required:
         if f not in data:
             return jsonify({"error": f"{f} required"}), 400
-    if unit and Lease.query.filter_by(property_id=unit.property_id, unit_number=unit.unit_number, is_active=True)\
-            .filter(Lease.tenant_id != data["tenant_id"]).first():
-        return jsonify({"error": "That unit is already occupied", "code": "UNIT_OCCUPIED"}), 409
+    if unit and Lease.query.filter_by(property_id=unit.property_id, unit_number=unit.unit_number)\
+            .filter(Lease.status.in_(["active", "pending_signature"]), Lease.tenant_id != data["tenant_id"]).first():
+        return jsonify({"error": "That unit is already occupied or reserved", "code": "UNIT_OCCUPIED"}), 409
 
     # Verify tenant + property belong to same org
     tenant = User.query.get(data["tenant_id"])
@@ -89,11 +97,9 @@ def create_lease():
         if not prop or prop.org_id != user.org_id:
             return jsonify({"error": "Property not in your organisation"}), 403
 
-    # Deactivate any existing active lease for this tenant
-    old = Lease.query.filter_by(tenant_id=data["tenant_id"], is_active=True).first()
-    if old:
-        old.is_active = False
-
+    for stale in Lease.query.filter_by(tenant_id=data["tenant_id"], status="pending_signature").all():
+        stale.status, stale.is_active = "cancelled", False
+    # The tenant's existing lease keeps running until this one is signed (see POST /leases/<id>/document).
     lease = Lease(
         tenant_id      = data["tenant_id"],
         property_id    = data["property_id"],
@@ -102,7 +108,8 @@ def create_lease():
         deposit_amount = data.get("deposit_amount", 0.0),
         start_date     = date.fromisoformat(data["start_date"]),
         end_date       = date.fromisoformat(data["end_date"]) if data.get("end_date") else None,
-        is_active      = True,
+        is_active      = False,
+        status         = "pending_signature",
         notes          = data.get("notes"),
         org_id         = ensure_org(user),
     )
@@ -111,10 +118,11 @@ def create_lease():
     # Welcome notification to tenant
     notif = Notification(
         user_id    = data["tenant_id"],
-        title      = "Lease Created",
+        title      = "Lease ready for signature",
         body       = (
-            f"A new lease has been set up for you starting "
-            f"{data['start_date']}. Monthly rent: ${data['monthly_rent']:.2f}."
+            f"A new lease has been prepared for you starting "
+            f"{data['start_date']}. Monthly rent: ${float(data['monthly_rent']):.2f}. "
+            f"Your move-in starts once the signed lease is on file."
         ),
         type       = "info",
         is_read    = False,
@@ -147,7 +155,11 @@ def update_lease(lid):
     if "end_date"       in data:
         lease.end_date = date.fromisoformat(data["end_date"]) if data["end_date"] else None
     if "notes"          in data: lease.notes          = data["notes"]
-    if "is_active"      in data: lease.is_active      = bool(data["is_active"])
+    if "is_active" in data:
+        if data["is_active"] and lease.status == "pending_signature":
+            return jsonify({"error": "Upload the signed lease to activate it", "code": "SIGNED_LEASE_REQUIRED"}), 409
+        lease.is_active = bool(data["is_active"])
+        lease.status = "active" if lease.is_active else "ended"
 
     db.session.commit()
     return jsonify(_serialize(lease))
@@ -158,9 +170,11 @@ def update_lease(lid):
 def deactivate_lease(lid):
     user  = _check_admin()
     lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
+    was_pending = lease.status == "pending_signature"
     lease.is_active = False
+    lease.status = "cancelled" if was_pending else "ended"
     db.session.commit()
-    return jsonify({"msg": "Lease deactivated"})
+    return jsonify({"msg": "Lease cancelled" if was_pending else "Lease ended"})
 
 
 @lease_bp.route("/leases/expiring", methods=["GET"])
@@ -180,3 +194,54 @@ def expiring_leases():
     ).order_by(Lease.end_date.asc()).all()
 
     return jsonify([_serialize(l) for l in leases])
+
+
+# ── Signed lease document ─────────────────────────────────────────────────────
+def activate_lease(lease, user):
+    """The signed lease is on file: the tenant moves in (their previous lease, if any, ends today)."""
+    for other in Lease.query.filter_by(tenant_id=lease.tenant_id, is_active=True).filter(Lease.id != lease.id).all():
+        other.is_active, other.status = False, "ended"
+        other.end_date = other.end_date or max(date.today(), lease.start_date)
+    lease.is_active, lease.status = True, "active"
+    db.session.add(Notification(user_id=lease.tenant_id, title="Welcome home", type="info", is_read=False,
+                                body=f"Your signed lease is on file. Unit {lease.unit_number or ''} is yours from {lease.start_date.isoformat()}.",
+                                created_at=datetime.utcnow()))
+
+
+@lease_bp.route("/leases/<int:lid>/document", methods=["POST"])
+@jwt_required()
+def upload_lease_document(lid):
+    """multipart/form-data with `file` (PDF, or a photo/scan of the signed pages). Activates a pending lease."""
+    from uploads import MAX_UPLOAD_BYTES, save_bytes, sniff_document, stored_path
+    user = _check_admin()
+    lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
+    if lease.status in ("ended", "cancelled"):
+        return jsonify({"error": "That lease is no longer in force", "code": "LEASE_CLOSED"}), 409
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "Attach the signed lease as a file"}), 400
+    data = f.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return jsonify({"error": "File is too large"}), 413
+    ext = sniff_document(data)
+    if not ext:
+        return jsonify({"error": "The signed lease must be a PDF or an image (JPG/PNG)"}), 400
+    rel = f"leases/{lease.id}_{secrets.token_hex(6)}{ext}"
+    save_bytes(rel, data)
+    lease.signed_doc_path = stored_path("leases", rel.split("/", 1)[1])
+    lease.signed_at, lease.signed_by = datetime.utcnow(), user.id
+    if lease.status == "pending_signature":
+        activate_lease(lease, user)
+    db.session.commit()
+    return jsonify(_serialize(lease)), 201
+
+
+@lease_bp.route("/leases/<int:lid>/document", methods=["GET"])
+@jwt_required()
+def get_lease_document(lid):
+    from uploads import signed_url
+    user = _check_admin()
+    lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
+    if not lease.signed_doc_path:
+        return jsonify({"error": "No signed lease on file yet"}), 404
+    return jsonify({"url": signed_url(lease.signed_doc_path), "signed_at": lease.signed_at.isoformat() if lease.signed_at else None})

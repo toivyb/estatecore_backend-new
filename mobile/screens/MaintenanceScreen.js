@@ -6,7 +6,9 @@ import {
 } from 'react-native';
 import { maintenanceService, tenantService } from '../api/services';
 import FormModal from '../components/FormModal';
-import { ListPicker } from '../components/Pickers';
+import { ListPicker, Chips } from '../components/Pickers';
+
+const TRADES = ['auto', 'plumbing', 'electrical', 'hvac', 'appliance', 'locksmith', 'pest', 'roofing', 'painting', 'landscaping', 'general'];
 
 const PRIORITY_COLORS = { high: '#f87171', medium: '#f59e0b', low: '#34d399' };
 const STATUS_COLORS = { open: '#4f8ef7', in_progress: '#f59e0b', resolved: '#34d399', closed: '#475569' };
@@ -64,6 +66,8 @@ export default function MaintenanceScreen({ navigation }) {
           {item.status?.replace('_', ' ')}
         </Text>
         {item.unit ? <Text style={styles.unit}>Unit {item.unit}</Text> : null}
+        {item.category ? <Text style={styles.unit}>{item.category}</Text> : null}
+        <Text style={[styles.unit, { color: item.assigned_to ? '#34d399' : '#f59e0b' }]}>{item.assigned_to ? `→ ${item.assigned_to}` : 'unassigned'}</Text>
         {item.created_at ? <Text style={styles.date}>{item.created_at.slice(0, 10)}</Text> : null}
       </View>
     </TouchableOpacity>
@@ -73,7 +77,10 @@ export default function MaintenanceScreen({ navigation }) {
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Maintenance</Text>
-        <TouchableOpacity style={styles.addBtn} onPress={openAdd}><Text style={styles.addBtnText}>+ New request</Text></TouchableOpacity>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <TouchableOpacity style={[styles.addBtn, { backgroundColor: '#1e3a5f' }]} onPress={() => navigation.navigate('Staff')}><Text style={[styles.addBtnText, { color: '#4f8ef7' }]}>Staff</Text></TouchableOpacity>
+          <TouchableOpacity style={styles.addBtn} onPress={openAdd}><Text style={styles.addBtnText}>+ New request</Text></TouchableOpacity>
+        </View>
       </View>
       <FormModal
         visible={adding}
@@ -85,12 +92,16 @@ export default function MaintenanceScreen({ navigation }) {
               items={tenants.map(t => ({ id: t.id, label: t.name, sub: `${t.property_name} · Unit ${t.unit_number || '-'}` }))} /> },
           { key: 'title', label: 'What needs fixing', required: true, placeholder: 'e.g. Leaking kitchen faucet' },
           { key: 'description', label: 'Details' },
+          { key: 'category', label: 'Type of problem (decides who gets it)', type: 'custom', render: (v, set) => (
+            <Chips value={v || 'auto'} onChange={set} options={TRADES.map(t => ({ key: t, label: t === 'auto' ? 'Detect automatically' : t.charAt(0).toUpperCase() + t.slice(1) }))} />) },
         ]}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
           const t = tenants.find(x => x.id === v.tenant_id);
-          await maintenanceService.create({ tenant_id: t.id, property_id: t.property_id, title: v.title, description: v.description || '' });
+          const r = await maintenanceService.create({ tenant_id: t.id, property_id: t.property_id, title: v.title, description: v.description || '', category: v.category && v.category !== 'auto' ? v.category : undefined });
           setFilter('open'); load(true);
+          const d = r.dispatch || {};
+          Alert.alert('Request created', d.assigned_to ? `Sent to ${d.assigned_to} (${d.category})${d.emailed ? ' and emailed.' : '. Email is not set up yet, so they were not emailed.'}` : `Nobody is set up for ${d.category || 'this'} issues yet. Add them under Staff.`);
         }}
       />
 

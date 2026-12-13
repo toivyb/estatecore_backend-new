@@ -50,7 +50,7 @@ def test_tenant_cash_claim_does_not_mark_invoice_paid(client, auth, world):
 def test_tenant_card_claim_rejected_and_wrong_amount_rejected(client, auth, world):
     A = world["A"]
     assert client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 1000, "method": "card"}).status_code == 400
-    assert client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 1, "method": "cash"}).status_code in (400, 422)
+    assert client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 99999, "method": "cash"}).status_code == 422   # can't overpay; part-payments are fine
 
 
 def test_admin_reject_leaves_invoice_unpaid(client, auth, world):

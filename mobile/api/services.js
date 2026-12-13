@@ -80,6 +80,7 @@ export const maintenanceService = {
   getById:      (id)             => apiClient.get(`/maintenance/${id}`),
   create:       (data)           => apiClient.post('/maintenance', data),
   update:       (id, data)       => apiClient.put(`/maintenance/${id}`, data),
+  assign:       (id, data)       => apiClient.post(`/maintenance/${id}/assign`, data || {}),
   updateStatus: (id, status, notes = '') =>
     apiClient.patch(`/maintenance/${id}/status`, { status, note: notes }),
 
@@ -124,6 +125,9 @@ export const leaseService = {
   update:      (id, data) => apiClient.patch(`/leases/${id}`, data),
   deactivate:  (id)       => apiClient.delete(`/leases/${id}`),
   getExpiring: (days = 30) => apiClient.get(`/leases/expiring?days=${days}`),
+  getByStatus: (status)   => apiClient.get(`/leases?status=${status}`),
+  uploadDocument: (id, form) => apiClient.upload(`/leases/${id}/document`, form),
+  documentUrl: (id)       => apiClient.get(`/leases/${id}/document`),
 };
 
 // ══════════════════════════════════════════════
@@ -147,7 +151,8 @@ export const portalService = {
   getPayments:        ()            => apiClient.get('/portal/payments'),
   payInvoice:         (id, data)    => apiClient.post(`/portal/pay/${id}`, data),
   // Card payment: returns { checkout_url } on the landlord's own Stripe account
-  startCardPayment:   (invoiceId)   => apiClient.post('/payments/create-checkout-session', { invoice_id: invoiceId }),
+  startCardPayment:   (invoiceId, amount) => apiClient.post('/payments/create-checkout-session', amount ? { invoice_id: invoiceId, amount } : { invoice_id: invoiceId }),
+  payAhead:           ()            => apiClient.post('/portal/invoices/upcoming', {}),
   getMaintenance:     ()            => apiClient.get('/portal/maintenance'),
   submitMaintenance:  (data)        => apiClient.post('/portal/maintenance', data),
 };
@@ -236,4 +241,12 @@ export const plateService = {
 // Billing
 export const billingService = {
   generate: (month)    => apiClient.post('/invoices/generate', month ? { month } : {}),
+};
+
+// Repair staff by trade
+export const staffService = {
+  list:   ()         => apiClient.get('/maintenance-staff'),
+  add:    (d)        => apiClient.post('/maintenance-staff', d),
+  update: (id, d)    => apiClient.put(`/maintenance-staff/${id}`, d),
+  remove: (id)       => apiClient.delete(`/maintenance-staff/${id}`),
 };

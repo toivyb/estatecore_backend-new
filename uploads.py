@@ -30,6 +30,16 @@ def sniff_image(data):
     return None
 
 
+def sniff_document(data):
+    """'.pdf' for a real PDF, or the image extension for a scan/photo of a signed page; None if neither."""
+    if data[:5] == b"%PDF-":
+        return ".pdf"
+    return sniff_image(data)
+
+
+_CTYPES = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}
+
+
 def _s3():
     """Lazy S3-compatible client (AWS S3, Cloudflare R2, Backblaze B2...) when S3_BUCKET is set."""
     bucket = os.environ.get("S3_BUCKET")
@@ -46,7 +56,7 @@ def save_bytes(rel, data):
     """Persist bytes under the relative path `rel` (e.g. 'maintenance/3_ab.jpg') on disk or in S3."""
     client, bucket = _s3()
     if client:
-        client.put_object(Bucket=bucket, Key=rel, Body=data, ContentType="image/" + rel.rsplit(".", 1)[-1].replace("jpg", "jpeg"))
+        client.put_object(Bucket=bucket, Key=rel, Body=data, ContentType=_CTYPES.get("." + rel.rsplit(".", 1)[-1], "application/octet-stream"))
         return
     path = os.path.join(upload_root(), rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)

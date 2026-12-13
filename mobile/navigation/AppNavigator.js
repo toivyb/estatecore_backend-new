@@ -12,6 +12,7 @@ import PropertyDetailScreen  from '../screens/PropertyDetailScreen';
 import TenantsScreen         from '../screens/TenantsScreen';
 import TenantDetailScreen    from '../screens/TenantDetailScreen';
 import MaintenanceScreen     from '../screens/MaintenanceScreen';
+import StaffScreen           from '../screens/StaffScreen';
 import MaintenanceDetailScreen from '../screens/MaintenanceDetailScreen';
 import GateAccessScreen      from '../screens/GateAccessScreen';
 import GatesScreen           from '../screens/GatesScreen';
@@ -83,6 +84,7 @@ export default function AppNavigator() {
           options={{ title: 'Tenant', headerShown: true }}
         />
         <Stack.Screen name="Maintenance" component={MaintenanceScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Staff" component={StaffScreen} options={{ headerShown: false }} />
         <Stack.Screen name="MaintenanceDetail"
           component={MaintenanceDetailScreen}
           options={{ title: 'Request', headerShown: true }}

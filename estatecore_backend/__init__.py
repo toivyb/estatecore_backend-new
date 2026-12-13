@@ -230,6 +230,8 @@ def _register_blueprints(app):
 
     # HOA module and camera event ingestion
     from hoa_routes import hoa_bp
+    from maintenance_staff_routes import staff_bp
+    app.register_blueprint(staff_bp)
     app.register_blueprint(hoa_bp)
     from camera_routes import camera_bp
     app.register_blueprint(camera_bp)

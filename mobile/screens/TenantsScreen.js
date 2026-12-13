@@ -5,6 +5,8 @@ import {
   TextInput, RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
 import { tenantService, propertyService, unitService } from '../api/services';
+import { confirmAction } from '../utils/confirm';
+import { pickAndUploadLease } from '../utils/uploadLease';
 import FormModal from '../components/FormModal';
 
 export default function TenantsScreen({ navigation }) {
@@ -67,6 +69,9 @@ export default function TenantsScreen({ navigation }) {
         <Text style={styles.sub}>{item.email}</Text>
         {item.property_name ? <Text style={styles.sub}>{item.property_name}{item.unit_number ? ` · Unit ${item.unit_number}` : ''}{item.monthly_rent != null ? ` · $${Number(item.monthly_rent).toLocaleString()}/mo` : ''}</Text>
           : <Text style={[styles.sub, { color: '#f59e0b' }]}>Not assigned to a unit</Text>}
+        {item.lease_status === 'awaiting_signature' ? <Text style={[styles.sub, { color: '#f59e0b', fontWeight: '700' }]}>Awaiting signed lease</Text> : null}
+        {item.rent_status === 'late' ? <Text style={[styles.sub, { color: '#f87171', fontWeight: '700' }]}>LATE {item.days_late} day{item.days_late === 1 ? '' : 's'} · ${Number(item.overdue_balance).toLocaleString()} overdue</Text>
+          : item.rent_status === 'partial' ? <Text style={[styles.sub, { color: '#f59e0b' }]}>Part paid</Text> : null}
       </View>
       <View style={styles.right}>
         {item.balance != null && (
@@ -138,8 +143,14 @@ export default function TenantsScreen({ navigation }) {
         onSubmit={async (v) => {
           if ((v.password || '').length < 12) throw new Error('Password must be at least 12 characters');
           if (!v.unit_id) throw new Error('Choose the property and unit this tenant lives in');
-          await tenantService.create({ name: v.name, email: v.email, password: v.password, plate: v.plate || '', unit_id: v.unit_id });
+          const t = await tenantService.create({ name: v.name, email: v.email, password: v.password, plate: v.plate || '', unit_id: v.unit_id });
           await load(true);
+          if (t && t.lease_id) {
+            confirmAction('Signed lease needed', `${v.name} moves in once their signed lease is uploaded. Upload it now?`, async () => {
+              try { await pickAndUploadLease(t.lease_id); await load(true); }
+              catch (e) { Alert.alert('Could not upload', e.message); }
+            }, 'Upload lease');
+          }
         }}
       />
     </View>
