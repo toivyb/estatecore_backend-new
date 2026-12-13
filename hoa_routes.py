@@ -12,6 +12,7 @@ from flask_jwt_extended import jwt_required
 from extensions import db
 from models import (User, Property, Notification, HOAMember, HOADues, HOAAssessment,
                     HOAViolation, HOAAnnouncement, HOARequest)
+from uploads import signed_url, is_internal
 from decorators import admin_required, get_current_user, org_scope
 
 hoa_bp = Blueprint("hoa", __name__, url_prefix="/hoa")
@@ -78,7 +79,7 @@ def d_assessment(a):
 def d_violation(v):
     return {"id": v.id, "member_id": v.member_id, "property_id": v.property_id, "category": v.category,
             "description": v.description, "status": v.status, "fine_amount": v.fine_amount,
-            "photo_url": v.photo_url, "created_at": v.created_at.isoformat(),
+            "photo_url": signed_url(v.photo_url), "created_at": v.created_at.isoformat(),
             "resolved_at": v.resolved_at.isoformat() if v.resolved_at else None}
 
 
@@ -265,7 +266,7 @@ def create_violation():
         return jsonify({"error": "category is required"}), 400
     v = HOAViolation(org_id=member.org_id, property_id=member.property_id, member_id=member.id,
                      category=category, description=data.get("description"), status="open",
-                     photo_url=data.get("photo_url"), created_by=user.id)
+                     photo_url=None if is_internal(data.get("photo_url")) else data.get("photo_url"), created_by=user.id)
     db.session.add(v)
     db.session.flush()
     _notify(member.user_id, "HOA notice", f"Violation reported: {category}")

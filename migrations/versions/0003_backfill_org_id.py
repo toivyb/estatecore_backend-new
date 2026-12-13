@@ -21,9 +21,22 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.sql import text
 
+revision = "0003_backfill_org_id"
+down_revision = "0002_payment_record_status"
+branch_labels = None
+depends_on = None
+
 
 def upgrade():
     conn = op.get_bind()
+
+    # Fresh install: nothing to backfill, and no stray "Default" organisation should be created.
+    orphans = 0
+    for table in ("user", "property", "lease", "rent_invoice"):
+        qt = '"user"' if table == "user" else table
+        orphans += conn.execute(text(f"SELECT COUNT(*) FROM {qt} WHERE org_id IS NULL")).scalar() or 0
+    if orphans == 0:
+        return
 
     # 1. Ensure at least one Organization row exists and get its id.
     result = conn.execute(text("SELECT id FROM organization ORDER BY id LIMIT 1"))

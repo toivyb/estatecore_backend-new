@@ -23,6 +23,7 @@ from extensions import db
 from models import (
     User, Property, Lease, RentInvoice, MaintenanceRequest, Notification,
 )
+from uploads import signed_url, is_internal
 from decorators import admin_required, get_current_user, org_scope, ADMIN_ROLES
 
 # Mobile status slugs -> stored values
@@ -455,7 +456,7 @@ def create_maintenance():
         title       = title,
         description = desc,
         status      = status_raw,
-        photo_url   = data.get("photo_url"),
+        photo_url   = None if is_internal(data.get("photo_url")) else data.get("photo_url"),
         created_at  = datetime.utcnow(),
     )
     db.session.add(req)
@@ -478,7 +479,7 @@ def update_maintenance(rid):
         req.title = data["title"].strip()
     if "description" in data:
         req.description = data["description"].strip()
-    if "photo_url" in data:
+    if "photo_url" in data and not is_internal(data["photo_url"]):
         req.photo_url = data["photo_url"]
     if "status" in data:
         allowed = {"Pending", "In Progress", "Resolved", "Cancelled"}
@@ -566,7 +567,7 @@ def _maint_dict(r):
         "status":      _status_slug(r.status),   # mobile expects 'open'/'in_progress'/'resolved'
         "status_raw":  r.status,                 # human-readable for display
         "unit":        lease.unit_number if lease else None,
-        "photo_url":   r.photo_url,
+        "photo_url":   signed_url(r.photo_url),
         "created_at":  r.created_at.isoformat(),
     }
 
@@ -809,10 +810,8 @@ def upload_maintenance_photo(rid):
     if ext not in _ALLOWED_IMAGE_EXTS:
         return jsonify({"error": f"File type '{ext}' not allowed"}), 400
 
-    upload_dir = os.environ.get(
-        "UPLOAD_FOLDER",
-        os.path.join(os.path.dirname(__file__), "uploads", "maintenance"),
-    )
+    from uploads import upload_root, stored_path
+    upload_dir = os.path.join(upload_root(), "maintenance")
     os.makedirs(upload_dir, exist_ok=True)
 
     filename = f"{rid}_{_uuid.uuid4().hex}{ext}"
@@ -822,10 +821,8 @@ def upload_maintenance_photo(rid):
     # Build a URL the mobile app can reach.  If UPLOAD_BASE_URL is set
     # (e.g. "https://api.estatecore.com") that's used; otherwise fall back
     # to a relative path (useful behind a reverse proxy serving /uploads/).
-    base = os.environ.get("UPLOAD_BASE_URL", "").rstrip("/")
-    photo_url = f"{base}/uploads/maintenance/{filename}" if base else f"/uploads/maintenance/{filename}"
-
-    req.photo_url = photo_url
+    req.photo_url = stored_path("maintenance", filename)
     db.session.commit()
 
-    return jsonify({"photo_url": photo_url, "maintenance_id": rid}), 201
+    from uploads import signed_url
+    return jsonify({"photo_url": signed_url(req.photo_url), "maintenance_id": rid}), 201

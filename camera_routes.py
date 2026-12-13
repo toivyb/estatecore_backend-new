@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from extensions import db
 from models import Camera, CameraEvent, Connector, Notification, Property, User
+from uploads import signed_url
 from decorators import admin_required, get_current_user, org_scope, ADMIN_ROLES
 
 camera_bp = Blueprint("camera", __name__, url_prefix="/camera")
@@ -108,14 +109,13 @@ def _save_snapshot(conn, b64):
         abort(413, description="snapshot too large (max 1.5 MB)")
     if not raw.startswith(b"\xff\xd8\xff"):
         abort(400, description="snapshot must be a JPEG")
-    root = os.environ.get("UPLOAD_FOLDER", os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads"))
-    folder = os.path.join(root, "camera", str(conn.org_id or 0))
+    from uploads import upload_root, stored_path
+    folder = os.path.join(upload_root(), "camera", str(conn.org_id or 0))
     os.makedirs(folder, exist_ok=True)
     name = f"{uuid.uuid4().hex}.jpg"
     with open(os.path.join(folder, name), "wb") as f:
         f.write(raw)
-    base = os.environ.get("UPLOAD_BASE_URL", "").rstrip("/")
-    return f"{base}/uploads/camera/{conn.org_id or 0}/{name}"
+    return stored_path("camera", str(conn.org_id or 0), name)
 
 
 def _mark_online(cam, now):
@@ -240,7 +240,7 @@ def sweep_offline(now=None):
 def d_event(e):
     return {"id": e.id, "property_id": e.property_id, "camera_id": e.camera_id, "kind": e.kind,
             "severity": e.severity, "confidence": e.confidence, "summary": e.summary,
-            "snapshot_url": e.snapshot_url, "clip_url": e.clip_url, "status": e.status,
+            "snapshot_url": signed_url(e.snapshot_url), "clip_url": e.clip_url, "status": e.status,
             "occurred_at": e.occurred_at.isoformat() + "Z"}
 
 

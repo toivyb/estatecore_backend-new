@@ -60,7 +60,7 @@ def test_validation_and_snapshot(client, auth, world):
     r = _post(client, key, camera_id="c", kind="intrusion", snapshot_b64=jpeg, occurred_at="2026-12-12T01:00:00-05:00")
     assert r.status_code == 201
     ev = client.get("/camera/events?severity=high", headers=auth.adminA).get_json()[0]
-    assert ev["snapshot_url"].endswith(".jpg") and ev["occurred_at"].startswith("2026-12-12T06:00")
+    assert ev["snapshot_url"].split("?")[0].endswith(".jpg") and ev["occurred_at"].startswith("2026-12-12T06:00")
 
 
 def test_events_are_org_scoped_and_revocable(client, auth, world):

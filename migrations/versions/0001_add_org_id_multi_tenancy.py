@@ -1,85 +1,39 @@
 """add org_id for multi-tenancy
 
-Adds an org_id foreign-key column to User, Property, Lease and RentInvoice
-so that all data can be strictly scoped to a single Organisation row.
+Adds an org_id foreign-key column to User, Property, Lease and RentInvoice so all data can be
+scoped to one Organisation. Idempotent: skips columns/indexes that already exist (databases that
+were created with create_all already have them).
 
 Revision ID: 0001_add_org_id
-Revises: (initial)
-Create Date: 2026-12-06
+Revises: 0000_baseline
 """
 from alembic import op
 import sqlalchemy as sa
 
-# revision identifiers, used by Alembic.
 revision = "0001_add_org_id"
-down_revision = None
+down_revision = "0000_baseline"
 branch_labels = None
 depends_on = None
 
+TABLES = ("user", "property", "rent_invoice", "lease")
+
 
 def upgrade():
-    # ── user ─────────────────────────────────────────────────────────────────
-    with op.batch_alter_table("user", schema=None) as batch_op:
-        batch_op.add_column(
-            sa.Column(
-                "org_id",
-                sa.Integer(),
-                sa.ForeignKey("organization.id"),
-                nullable=True,
-            )
-        )
-        batch_op.create_index("ix_user_org_id", ["org_id"])
-
-    # ── property ──────────────────────────────────────────────────────────────
-    with op.batch_alter_table("property", schema=None) as batch_op:
-        batch_op.add_column(
-            sa.Column(
-                "org_id",
-                sa.Integer(),
-                sa.ForeignKey("organization.id"),
-                nullable=True,
-            )
-        )
-        batch_op.create_index("ix_property_org_id", ["org_id"])
-
-    # ── rent_invoice ──────────────────────────────────────────────────────────
-    with op.batch_alter_table("rent_invoice", schema=None) as batch_op:
-        batch_op.add_column(
-            sa.Column(
-                "org_id",
-                sa.Integer(),
-                sa.ForeignKey("organization.id"),
-                nullable=True,
-            )
-        )
-        batch_op.create_index("ix_rent_invoice_org_id", ["org_id"])
-
-    # ── lease ─────────────────────────────────────────────────────────────────
-    with op.batch_alter_table("lease", schema=None) as batch_op:
-        batch_op.add_column(
-            sa.Column(
-                "org_id",
-                sa.Integer(),
-                sa.ForeignKey("organization.id"),
-                nullable=True,
-            )
-        )
-        batch_op.create_index("ix_lease_org_id", ["org_id"])
+    insp = sa.inspect(op.get_bind())
+    for table in TABLES:
+        have_col = any(c["name"] == "org_id" for c in insp.get_columns(table))
+        have_idx = any(i["name"] == f"ix_{table}_org_id" for i in insp.get_indexes(table))
+        if have_col and have_idx:
+            continue
+        with op.batch_alter_table(table, schema=None) as batch:
+            if not have_col:
+                batch.add_column(sa.Column("org_id", sa.Integer(), sa.ForeignKey("organization.id", name=f"fk_{table}_org_id"), nullable=True))
+            if not have_idx:
+                batch.create_index(f"ix_{table}_org_id", ["org_id"])
 
 
 def downgrade():
-    with op.batch_alter_table("lease", schema=None) as batch_op:
-        batch_op.drop_index("ix_lease_org_id")
-        batch_op.drop_column("org_id")
-
-    with op.batch_alter_table("rent_invoice", schema=None) as batch_op:
-        batch_op.drop_index("ix_rent_invoice_org_id")
-        batch_op.drop_column("org_id")
-
-    with op.batch_alter_table("property", schema=None) as batch_op:
-        batch_op.drop_index("ix_property_org_id")
-        batch_op.drop_column("org_id")
-
-    with op.batch_alter_table("user", schema=None) as batch_op:
-        batch_op.drop_index("ix_user_org_id")
-        batch_op.drop_column("org_id")
+    for table in reversed(TABLES):
+        with op.batch_alter_table(table, schema=None) as batch:
+            batch.drop_index(f"ix_{table}_org_id")
+            batch.drop_column("org_id")

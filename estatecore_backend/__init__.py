@@ -31,7 +31,20 @@ def create_app(config_class=Config):
     # ── Core Extensions ───────────────────────────────────────────────────────
     db.init_app(app)
     migrate.init_app(app, db)
-    JWTManager(app)
+    jwt = JWTManager(app)
+
+    @jwt.token_in_blocklist_loader
+    def _is_revoked(_header, payload):
+        from models import RevokedToken
+        return RevokedToken.query.filter_by(jti=payload["jti"]).first() is not None
+
+    @jwt.expired_token_loader
+    def _expired(_header, _payload):
+        return jsonify({"error": "token_expired", "code": "TOKEN_EXPIRED"}), 401
+
+    @jwt.revoked_token_loader
+    def _revoked(_header, _payload):
+        return jsonify({"error": "token_revoked", "code": "TOKEN_REVOKED"}), 401
 
     # ── CORS ──────────────────────────────────────────────────────────────────
     CORS(
@@ -100,21 +113,9 @@ def create_app(config_class=Config):
         logger.exception("Unhandled 500 error")
         return jsonify({"error": "Internal server error"}), 500
 
-    # ── Static upload serving ─────────────────────────────────────────────────
-    # Serves files saved by the maintenance photo upload endpoint.
-    # In production, proxy /uploads/ through nginx or use UPLOAD_BASE_URL to
-    # point to a CDN/object-storage URL instead.
-    import os as _os
-    from flask import send_from_directory as _sfd
-
-    _upload_root = _os.environ.get(
-        "UPLOAD_FOLDER",
-        _os.path.join(_os.path.dirname(_os.path.dirname(__file__)), "uploads"),
-    )
-
-    @app.route("/uploads/<path:filename>")
-    def serve_upload(filename):
-        return _sfd(_upload_root, filename)
+    # Uploaded files are served only through signed, expiring URLs (see uploads.py)
+    from uploads import uploads_bp
+    app.register_blueprint(uploads_bp)
 
     return app
 

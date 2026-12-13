@@ -18,6 +18,7 @@ from flask import Blueprint, request, jsonify, abort
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
 from extensions import db
+from uploads import signed_url, is_internal
 from models import (
     User, Lease, RentInvoice, PaymentRecord, MaintenanceRequest,
     Notification, LateFeeCharge, Property
@@ -255,7 +256,7 @@ def list_maintenance():
         "title":       r.title,
         "description": r.description,
         "status":      r.status,
-        "photo_url":   r.photo_url,
+        "photo_url":   signed_url(r.photo_url),
         "created_at":  r.created_at.isoformat(),
     } for r in reqs])
 
@@ -290,7 +291,7 @@ def submit_maintenance():
         title       = title,
         description = desc,
         status      = "Pending",
-        photo_url   = data.get("photo_url"),
+        photo_url   = None if is_internal(data.get("photo_url")) else data.get("photo_url"),
         created_at  = datetime.utcnow(),
     )
     db.session.add(req)

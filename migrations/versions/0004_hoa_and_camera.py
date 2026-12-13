@@ -19,6 +19,19 @@ def _org():
 
 
 def upgrade():
+    _create_table = op.create_table
+
+    def guarded(name, *cols, **kw):
+        if not sa.inspect(op.get_bind()).has_table(name):
+            _create_table(name, *cols, **kw)
+    op.create_table = guarded  # idempotent: skip tables created earlier via create_all
+    try:
+        _upgrade()
+    finally:
+        op.create_table = _create_table
+
+
+def _upgrade():
     op.create_table("hoa_member", sa.Column("id", sa.Integer, primary_key=True), _org(),
         sa.Column("property_id", sa.Integer, sa.ForeignKey("property.id"), nullable=False, index=True),
         sa.Column("user_id", sa.Integer, sa.ForeignKey("user.id"), nullable=False, index=True),

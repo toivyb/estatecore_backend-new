@@ -35,6 +35,9 @@ app.config.from_object(Config)
 # LPR service needs its own shared secret for camera auth
 LPR_API_KEY = os.environ.get("LPR_API_KEY", "")
 
+if not LPR_API_KEY:
+    print("WARNING: LPR_API_KEY is not set; all LPR endpoints will reject requests until it is.")
+
 db.init_app(app)
 CORS(app)
 
@@ -43,11 +46,17 @@ with app.app_context():
 
 
 def _check_lpr_key():
-    """Simple API key check for LPR camera POST requests."""
+    """API-key check for every LPR endpoint. FAILS CLOSED: with no LPR_API_KEY configured nothing
+    is accepted (set LPR_ALLOW_INSECURE=1 to run an open service locally, never in production).
+    The key is read from the X-LPR-Key header; ?api_key= is accepted only if LPR_ALLOW_QUERY_KEY=1
+    (for cameras that cannot set headers) because URLs end up in logs."""
+    import hmac
     if not LPR_API_KEY:
-        return True  # not configured — open (dev only)
-    key = request.headers.get("X-LPR-Key") or request.args.get("api_key")
-    return key == LPR_API_KEY
+        return os.environ.get("LPR_ALLOW_INSECURE") == "1" and os.environ.get("FLASK_ENV") == "development"
+    supplied = request.headers.get("X-LPR-Key", "")
+    if not supplied and os.environ.get("LPR_ALLOW_QUERY_KEY") == "1":
+        supplied = request.args.get("api_key", "")
+    return hmac.compare_digest(supplied.encode(), LPR_API_KEY.encode())
 
 
 @app.route("/health")

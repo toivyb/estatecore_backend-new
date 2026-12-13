@@ -119,6 +119,20 @@ class Organization(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # Stripe Connect: rent is charged directly on THIS connected account, so funds settle to the
+    # landlord, never to the platform account.
+    stripe_account_id = db.Column(db.String(64), unique=True, nullable=True)
+    stripe_charges_enabled = db.Column(db.Boolean, default=False)
+    stripe_details_submitted = db.Column(db.Boolean, default=False)
+
+
+class RevokedToken(db.Model):
+    """JWT ids revoked at logout. Rows can be purged after expires_at."""
+    __tablename__ = "revoked_token"
+    id = db.Column(db.Integer, primary_key=True)
+    jti = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    token_type = db.Column(db.String(10))
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
 
 
 class InviteToken(db.Model):

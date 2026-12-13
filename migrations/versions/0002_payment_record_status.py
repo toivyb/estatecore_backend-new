@@ -24,16 +24,16 @@ depends_on = None
 
 
 def upgrade():
+    insp = sa.inspect(op.get_bind())
+    have_col = any(c["name"] == "status" for c in insp.get_columns("payment_record"))
+    have_idx = any(i["name"] == "ix_payment_record_status" for i in insp.get_indexes("payment_record"))
+    if have_col and have_idx:
+        return
     with op.batch_alter_table("payment_record", schema=None) as batch_op:
-        batch_op.add_column(
-            sa.Column(
-                "status",
-                sa.String(20),
-                nullable=False,
-                server_default="confirmed",   # existing rows were already final payments
-            )
-        )
-        batch_op.create_index("ix_payment_record_status", ["status"])
+        if not have_col:
+            batch_op.add_column(sa.Column("status", sa.String(20), nullable=False, server_default="confirmed"))
+        if not have_idx:
+            batch_op.create_index("ix_payment_record_status", ["status"])
 
 
 def downgrade():

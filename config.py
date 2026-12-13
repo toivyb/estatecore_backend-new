@@ -1,5 +1,6 @@
 import os
 import secrets
+from datetime import timedelta
 
 
 def _require_env(key: str, fallback: str = None, warn: bool = False) -> str:
@@ -20,6 +21,9 @@ class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 
     JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or SECRET_KEY
+    # Short-lived access token + long-lived, rotating, revocable refresh token.
+    JWT_ACCESS_TOKEN_EXPIRES = timedelta(minutes=int(os.environ.get("ACCESS_TOKEN_MINUTES", "30")))
+    JWT_REFRESH_TOKEN_EXPIRES = timedelta(days=int(os.environ.get("REFRESH_TOKEN_DAYS", "30")))
 
     if os.environ.get("FLASK_ENV", "development") != "development":
         if not os.environ.get("SECRET_KEY"):
