@@ -3,7 +3,9 @@ Stripe payment integration for EstateCore.
 
 Endpoints:
   POST /payments/create-checkout-session   → create a Stripe hosted payment page
-  POST /payments/webhook                   → Stripe webhook (marks invoice paid)
+  POST /payments/connect/onboard|GET /payments/connect/status → landlord Stripe Connect onboarding
+  POST /payments/connect/webhook           → Connect webhook (marks invoice paid, verifies account)
+  POST /payments/webhook                   → platform webhook (never marks rent paid)
   GET  /payments/invoices                  → list invoices for current tenant
   POST /payments/record-cash               → record an offline cash payment (admin)
 """
@@ -22,7 +24,80 @@ payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
 
 
-# ── Create Stripe Checkout Session ───────────────────────────────────────────
+def _admin_org():
+    """(user, org) for an org admin, or (None, error-response)."""
+    from models import Organization
+    user = get_current_user()
+    if not user or user.role not in ADMIN_ROLES:
+        return None, (jsonify({"error": "Admin access required"}), 403)
+    org = Organization.query.get(user.org_id) if user.org_id else None
+    if not org:
+        return None, (jsonify({"error": "Your account is not attached to an organization"}), 400)
+    return org, None
+
+
+def _platform_fee_cents(amount_cents):
+    pct = float(os.environ.get("PLATFORM_FEE_PERCENT", "0") or 0)
+    return int(round(amount_cents * pct / 100)) if pct > 0 else 0
+
+
+# ── Stripe Connect onboarding (landlord = merchant of record) ─────────────────
+# Rent is charged on the landlord's own connected account (direct charges), so funds settle to
+# THEM, not to the platform. The platform never holds tenant rent.
+@payments_bp.route("/connect/onboard", methods=["POST"])
+@jwt_required()
+def connect_onboard():
+    if not stripe.api_key:
+        return jsonify({"error": "Stripe is not configured on this server"}), 503
+    org, err = _admin_org()
+    if err:
+        return err
+    base_url = os.environ.get("BASE_URL", "http://localhost:3000")
+    try:
+        if not org.stripe_account_id:
+            acct = stripe.Account.create(
+                type="express", country=os.environ.get("STRIPE_CONNECT_COUNTRY", "US"),
+                capabilities={"card_payments": {"requested": True}, "transfers": {"requested": True}},
+                business_type=(request.get_json(silent=True) or {}).get("business_type") or None,
+                metadata={"org_id": str(org.id)},
+            )
+            org.stripe_account_id = acct["id"]
+            db.session.commit()
+        link = stripe.AccountLink.create(
+            account=org.stripe_account_id,
+            refresh_url=f"{base_url}/connect/refresh", return_url=f"{base_url}/connect/return",
+            type="account_onboarding",
+        )
+    except stripe.StripeError as e:
+        db.session.rollback()
+        current_app.logger.warning("Stripe Connect onboarding failed: %s", e)
+        return jsonify({"error": "Could not start Stripe onboarding"}), 502
+    return jsonify({"onboarding_url": link["url"], "account_id": org.stripe_account_id})
+
+
+@payments_bp.route("/connect/status", methods=["GET"])
+@jwt_required()
+def connect_status():
+    org, err = _admin_org()
+    if err:
+        return err
+    if org.stripe_account_id and stripe.api_key:
+        try:  # refresh from Stripe so the app shows the truth, not a stale flag
+            acct = stripe.Account.retrieve(org.stripe_account_id)
+            _apply_account(org, acct)
+            db.session.commit()
+        except stripe.StripeError:
+            current_app.logger.warning("Could not refresh Stripe account %s", org.stripe_account_id)
+    return jsonify({"connected": bool(org.stripe_account_id), "charges_enabled": bool(org.stripe_charges_enabled),
+                    "details_submitted": bool(org.stripe_details_submitted)})
+
+
+def _apply_account(org, acct):
+    org.stripe_charges_enabled = bool(acct.get("charges_enabled"))
+    org.stripe_details_submitted = bool(acct.get("details_submitted"))
+
+
+# ── Create Stripe Checkout Session (on the landlord's account) ───────────────
 @payments_bp.route("/create-checkout-session", methods=["POST"])
 @jwt_required()
 def create_checkout_session():
@@ -52,71 +127,111 @@ def create_checkout_session():
         if caller.role != "super_admin" and (not caller.org_id or invoice.org_id != caller.org_id):
             return jsonify({"error": "Invoice not found"}), 404
 
-    base_url = os.environ.get("BASE_URL", "http://localhost:3000")
+    # The money must go to the landlord. No connected, charge-enabled account => no checkout at all.
+    from models import Organization
+    org = Organization.query.get(invoice.org_id) if invoice.org_id else None
+    if not org or not org.stripe_account_id or not org.stripe_charges_enabled:
+        return jsonify({"error": "Online payments are not enabled for this property manager yet",
+                        "code": "CONNECT_NOT_READY"}), 409
 
-    session = stripe.checkout.Session.create(
-        payment_method_types=["card"],
-        line_items=[{
-            "price_data": {
-                "currency": "usd",
-                "product_data": {
-                    "name": f"Rent Invoice #{invoice.id}",
-                    "description": f"Due {invoice.due_date}",
+    base_url = os.environ.get("BASE_URL", "http://localhost:3000")
+    amount_cents = int(round(float(invoice.amount_due) * 100))
+    fee = _platform_fee_cents(amount_cents)
+    pi_data = {"application_fee_amount": fee} if fee else {}
+
+    try:
+        session = stripe.checkout.Session.create(
+            payment_method_types=["card"],
+            line_items=[{
+                "price_data": {
+                    "currency": "usd",
+                    "product_data": {"name": f"Rent Invoice #{invoice.id}", "description": f"Due {invoice.due_date}"},
+                    "unit_amount": amount_cents,
                 },
-                "unit_amount": int(invoice.amount_due * 100),  # cents
-            },
-            "quantity": 1,
-        }],
-        mode="payment",
-        success_url=f"{base_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
-        cancel_url=f"{base_url}/payment/cancelled",
-        metadata={"invoice_id": str(invoice.id), "tenant_id": str(invoice.tenant_id)},
-    )
+                "quantity": 1,
+            }],
+            mode="payment",
+            **({"payment_intent_data": pi_data} if pi_data else {}),
+            success_url=f"{base_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
+            cancel_url=f"{base_url}/payment/cancelled",
+            metadata={"invoice_id": str(invoice.id), "tenant_id": str(invoice.tenant_id), "org_id": str(org.id)},
+            stripe_account=org.stripe_account_id,
+        )
+    except stripe.StripeError as e:
+        current_app.logger.warning("Checkout creation failed: %s", e)
+        return jsonify({"error": "Could not create the payment session"}), 502
 
     return jsonify({"checkout_url": session.url, "session_id": session.id})
 
 
-# ── Stripe Webhook ────────────────────────────────────────────────────────────
-@payments_bp.route("/webhook", methods=["POST"])
-def stripe_webhook():
+# ── Stripe Webhooks ───────────────────────────────────────────────────────────
+def _verified_event(secret_env):
+    """Return (event, None) or (None, error-response). Fails closed when the secret is missing."""
     payload = request.get_data()  # raw bytes: signature is computed over the exact body
     sig_header = request.headers.get("Stripe-Signature", "")
-    webhook_secret = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
-
-    # Fail closed: never process events if we cannot verify them.
-    if not webhook_secret:
-        current_app.logger.error("STRIPE_WEBHOOK_SECRET is not set; rejecting webhook")
-        return jsonify({"error": "Webhook not configured"}), 503
+    secret = os.environ.get(secret_env, "")
+    if not secret:
+        current_app.logger.error("%s is not set; rejecting webhook", secret_env)
+        return None, (jsonify({"error": "Webhook not configured"}), 503)
     if not sig_header:
-        return jsonify({"error": "Missing signature"}), 400
-
+        return None, (jsonify({"error": "Missing signature"}), 400)
     try:
-        event = stripe.Webhook.construct_event(payload, sig_header, webhook_secret)  # also enforces 5-min tolerance
+        return stripe.Webhook.construct_event(payload, sig_header, secret), None  # enforces 5-min tolerance
     except (stripe.SignatureVerificationError, ValueError):
         current_app.logger.warning("Invalid Stripe webhook signature or payload")
-        return jsonify({"error": "Invalid signature"}), 400
+        return None, (jsonify({"error": "Invalid signature"}), 400)
+
+
+@payments_bp.route("/webhook", methods=["POST"])
+def stripe_webhook():
+    """Platform-account events. Rent is never collected on the platform account, so this endpoint
+    deliberately does NOT mark invoices paid; it only records anything that needs attention."""
+    event, err = _verified_event("STRIPE_WEBHOOK_SECRET")
+    if err:
+        return err
+    if event["type"].startswith("checkout.session."):
+        current_app.logger.error("Rent-style checkout event on the PLATFORM account (%s): ignored", event["data"]["object"].get("id"))
+    return jsonify({"received": True})
+
+
+@payments_bp.route("/connect/webhook", methods=["POST"])
+def stripe_connect_webhook():
+    """Events from connected (landlord) accounts: rent payments and account status."""
+    event, err = _verified_event("STRIPE_CONNECT_WEBHOOK_SECRET")
+    if err:
+        return err
+    account_id = event.get("account")
+    if not account_id:
+        return jsonify({"error": "Not a connected-account event"}), 400
 
     etype = event["type"]
     obj = event["data"]["object"]
     try:
-        if etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+        if etype == "account.updated":
+            from models import Organization
+            org = Organization.query.filter_by(stripe_account_id=account_id).first()
+            if org:
+                _apply_account(org, obj)
+                db.session.commit()
+        elif etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             # For delayed methods 'completed' fires before funds arrive; only trust 'paid'.
             if obj.get("payment_status") == "paid":
-                _handle_payment_success(obj)
+                _handle_payment_success(obj, account_id)
         elif etype == "checkout.session.async_payment_failed":
             current_app.logger.warning(f"Async payment failed for session {obj.get('id')}")
         elif etype in ("charge.refunded", "charge.dispute.created"):
-            current_app.logger.warning(f"Stripe {etype} received: needs manual review ({obj.get('id')})")
+            current_app.logger.warning(f"Stripe {etype} on {account_id}: needs manual review ({obj.get('id')})")
     except Exception:
         db.session.rollback()
-        current_app.logger.exception("Webhook handler failed")
+        current_app.logger.exception("Connect webhook handler failed")
         return jsonify({"error": "Handler error"}), 500  # Stripe will retry
 
     return jsonify({"received": True})
 
 
-def _handle_payment_success(session):
-    """Mark the invoice paid only if the amount Stripe collected matches the invoice."""
+def _handle_payment_success(session, account_id):
+    """Mark the invoice paid only if it was paid on THIS org's connected account for the right amount."""
+    from models import Organization
     invoice_id = (session.get("metadata") or {}).get("invoice_id")
     if not invoice_id:
         return
@@ -124,6 +239,10 @@ def _handle_payment_success(session):
     invoice = RentInvoice.query.get(int(invoice_id))
     if not invoice:
         current_app.logger.warning(f"Stripe payment for unknown invoice {invoice_id}")
+        return
+    org = Organization.query.get(invoice.org_id) if invoice.org_id else None
+    if not org or not org.stripe_account_id or org.stripe_account_id != account_id:
+        current_app.logger.error(f"Stripe event from {account_id} does not own invoice #{invoice.id}: ignored")
         return
     if invoice.is_paid:
         return  # idempotent: Stripe retries and sends both completed + async events
@@ -145,10 +264,9 @@ def _handle_payment_success(session):
         status="confirmed",
     ))
     db.session.commit()
-    current_app.logger.info(f"Invoice #{invoice.id} marked paid via Stripe")
+    current_app.logger.info(f"Invoice #{invoice.id} marked paid via Stripe Connect")
 
 
-# ── List Invoices (tenant sees own; admin/manager sees all) ───────────────────
 @payments_bp.route("/invoices", methods=["GET"])
 @jwt_required()
 def list_invoices():

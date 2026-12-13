@@ -79,28 +79,108 @@ def _sign(body, secret="whsec_test"):
     return f"t={t},v1=" + hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
 
 
-def _event(invoice_id, amount, status="paid"):
-    return json.dumps({"id": "evt_1", "object": "event", "type": "checkout.session.completed", "data": {"object": {
+def _event(invoice_id, amount, status="paid", account="acct_A"):
+    ev = {"id": "evt_1", "object": "event", "type": "checkout.session.completed", "data": {"object": {
         "id": "cs_1", "object": "checkout.session", "payment_status": status, "amount_total": amount,
-        "currency": "usd", "metadata": {"invoice_id": str(invoice_id)}}}}).encode()
+        "currency": "usd", "metadata": {"invoice_id": str(invoice_id)}}}}
+    if account:
+        ev["account"] = account
+    return json.dumps(ev).encode()
 
 
-def test_stripe_webhook_security(client, world, monkeypatch):
+def _connect(org_id, acct, enabled=True):
+    from extensions import db
+    import models as M
+    o = M.Organization.query.get(org_id)
+    o.stripe_account_id, o.stripe_charges_enabled = acct, enabled
+    db.session.commit()
+
+
+def test_connect_webhook_security_and_account_binding(client, world, monkeypatch):
     import models as M
     inv = world["A"]["inv"]
-    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "")
+    _connect(world["A"]["org"], "acct_A")
+    _connect(world["B"]["org"], "acct_B")
+    url = "/payments/connect/webhook"
+    monkeypatch.setenv("STRIPE_CONNECT_WEBHOOK_SECRET", "")
     body = _event(inv, 100000)
-    assert client.post("/payments/webhook", data=body, headers={"Stripe-Signature": _sign(body)}).status_code == 503
-    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
-    assert client.post("/payments/webhook", data=body).status_code == 400
-    assert client.post("/payments/webhook", data=body, headers={"Stripe-Signature": _sign(body, "bad")}).status_code == 400
+    assert client.post(url, data=body, headers={"Stripe-Signature": _sign(body)}).status_code == 503
+    monkeypatch.setenv("STRIPE_CONNECT_WEBHOOK_SECRET", "whsec_test")
+    assert client.post(url, data=body).status_code == 400
+    assert client.post(url, data=body, headers={"Stripe-Signature": _sign(body, "bad")}).status_code == 400
+    # an event from ANOTHER landlord's account cannot mark this org's invoice paid
+    other = _event(inv, 100000, account="acct_B")
+    assert client.post(url, data=other, headers={"Stripe-Signature": _sign(other)}).status_code == 200
+    assert M.RentInvoice.query.get(inv).is_paid is False
     wrong = _event(inv, 500)
-    assert client.post("/payments/webhook", data=wrong, headers={"Stripe-Signature": _sign(wrong)}).status_code == 200
+    client.post(url, data=wrong, headers={"Stripe-Signature": _sign(wrong)})
     assert M.RentInvoice.query.get(inv).is_paid is False                      # amount mismatch
     unpaid = _event(inv, 100000, status="unpaid")
-    client.post("/payments/webhook", data=unpaid, headers={"Stripe-Signature": _sign(unpaid)})
+    client.post(url, data=unpaid, headers={"Stripe-Signature": _sign(unpaid)})
     assert M.RentInvoice.query.get(inv).is_paid is False                      # not paid yet
-    client.post("/payments/webhook", data=body, headers={"Stripe-Signature": _sign(body)})
+    client.post(url, data=body, headers={"Stripe-Signature": _sign(body)})
     assert M.RentInvoice.query.get(inv).is_paid is True
-    client.post("/payments/webhook", data=body, headers={"Stripe-Signature": _sign(body)})
+    client.post(url, data=body, headers={"Stripe-Signature": _sign(body)})
     assert M.PaymentRecord.query.filter_by(invoice_id=inv).count() == 1       # idempotent
+
+
+def test_platform_webhook_never_marks_rent_paid(client, world, monkeypatch):
+    import models as M
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    inv = world["A"]["inv"]
+    body = _event(inv, 100000, account=None)
+    assert client.post("/payments/webhook", data=body, headers={"Stripe-Signature": _sign(body)}).status_code == 200
+    assert M.RentInvoice.query.get(inv).is_paid is False
+    assert client.post("/payments/webhook", data=body).status_code == 400
+
+
+def test_connect_webhook_account_updated(client, world, monkeypatch):
+    import models as M
+    _connect(world["A"]["org"], "acct_A", enabled=False)
+    monkeypatch.setenv("STRIPE_CONNECT_WEBHOOK_SECRET", "whsec_test")
+    body = json.dumps({"id": "evt_2", "object": "event", "type": "account.updated", "account": "acct_A",
+                       "data": {"object": {"id": "acct_A", "charges_enabled": True, "details_submitted": True}}}).encode()
+    assert client.post("/payments/connect/webhook", data=body, headers={"Stripe-Signature": _sign(body)}).status_code == 200
+    assert M.Organization.query.get(world["A"]["org"]).stripe_charges_enabled is True
+
+
+class _FakeSession:
+    url, id = "https://checkout.stripe.test/s", "cs_x"
+
+
+def test_checkout_blocked_until_connected_then_charges_landlord_account(client, auth, world, monkeypatch):
+    import stripe
+    monkeypatch.setattr(stripe, "api_key", "sk_test_x")
+    calls = []
+    monkeypatch.setattr(stripe.checkout.Session, "create", staticmethod(lambda **kw: calls.append(kw) or _FakeSession()))
+    body = {"invoice_id": world["A"]["inv"]}
+    r = client.post("/payments/create-checkout-session", headers=auth.tenantA, json=body)
+    assert r.status_code == 409 and r.get_json()["code"] == "CONNECT_NOT_READY" and not calls
+    _connect(world["A"]["org"], "acct_A", enabled=False)
+    assert client.post("/payments/create-checkout-session", headers=auth.tenantA, json=body).status_code == 409
+    _connect(world["A"]["org"], "acct_A", enabled=True)
+    monkeypatch.setenv("PLATFORM_FEE_PERCENT", "1.5")
+    r = client.post("/payments/create-checkout-session", headers=auth.tenantA, json=body)
+    assert r.status_code == 200
+    assert calls[0]["stripe_account"] == "acct_A"                              # direct charge on landlord account
+    assert calls[0]["payment_intent_data"]["application_fee_amount"] == 1500   # 1.5% of $1000
+    assert calls[0]["metadata"]["org_id"] == str(world["A"]["org"])
+
+
+def test_onboarding_admin_only_and_creates_express_account(client, auth, world, monkeypatch):
+    import stripe
+    import models as M
+    monkeypatch.setattr(stripe, "api_key", "sk_test_x")
+    created = []
+    monkeypatch.setattr(stripe.Account, "create", staticmethod(lambda **kw: created.append(kw) or {"id": "acct_new"}))
+    monkeypatch.setattr(stripe.AccountLink, "create", staticmethod(lambda **kw: {"url": "https://connect.stripe.test/o"}))
+    assert client.post("/payments/connect/onboard", headers=auth.tenantA).status_code == 403
+    r = client.post("/payments/connect/onboard", headers=auth.adminA)
+    assert r.status_code == 200 and r.get_json()["onboarding_url"].startswith("https://connect.stripe.test")
+    assert M.Organization.query.get(world["A"]["org"]).stripe_account_id == "acct_new"
+    assert created[0]["type"] == "express"
+    client.post("/payments/connect/onboard", headers=auth.adminA)
+    assert len(created) == 1                                                   # account reused, not duplicated
+    monkeypatch.setattr(stripe.Account, "retrieve", staticmethod(lambda a: {"charges_enabled": True, "details_submitted": True}))
+    st = client.get("/payments/connect/status", headers=auth.adminA).get_json()
+    assert st == {"connected": True, "charges_enabled": True, "details_submitted": True}
