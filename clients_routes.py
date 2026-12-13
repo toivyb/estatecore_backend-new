@@ -19,9 +19,22 @@ def _owner_dict(u):
     return {"id": u.id, "name": u.name, "email": u.email, "is_active": u.is_active is not False}
 
 
+def _payments(org):
+    from payments.stripe_routes import fee_terms
+    pct, src, free_until = fee_terms(org)
+    state = ("ready" if org.stripe_charges_enabled else "incomplete") if org.stripe_account_id else "not_connected"
+    return {"stripe": state, "stripe_account_id": org.stripe_account_id,
+            "fee_percent": pct, "fee_source": src,                       # 'client' | 'default' | 'free'
+            "fee_override": org.platform_fee_percent,
+            "fee_after_free": (org.platform_fee_percent if org.platform_fee_percent is not None
+                               else __import__("platform_config").get_float("PLATFORM_FEE_PERCENT")),
+            "fee_free_until": free_until.isoformat() if free_until else None}
+
+
 def _summary(org):
     owners = User.query.filter_by(org_id=org.id, role="super_admin").order_by(User.id).all()
     return {"id": org.id, "name": org.name, "operating_mode": org.operating_mode or "primary",
+            "payments": _payments(org),
             "created_at": org.created_at.isoformat() if org.created_at else None,
             "properties": Property.query.filter_by(org_id=org.id).count(),
             "tenants": User.query.filter_by(org_id=org.id, role="tenant").count(),
@@ -123,6 +136,108 @@ def update_client(cid):
         owner.set_password(data["owner_password"])
         owner.token_version = (owner.token_version or 0) + 1          # signs the owner out everywhere
         audit(me, "client.owner_password_reset", "user", owner.id, org_id=cid)
+    if "platform_fee_percent" in data:                 # null/"" = use the platform default
+        raw = data["platform_fee_percent"]
+        if raw in (None, ""):
+            org.platform_fee_percent = None
+        else:
+            try:
+                pct = round(float(raw), 2)
+            except (TypeError, ValueError):
+                return jsonify({"error": "The fee must be a number"}), 400
+            if not 0 <= pct <= 20:
+                return jsonify({"error": "The fee must be between 0 and 20%"}), 400
+            org.platform_fee_percent = pct
+        audit(me, "client.fee_changed", "organization", cid, org_id=cid, fee=org.platform_fee_percent)
+    if "fee_free_until" in data:                       # free trial: no cut until this date (inclusive)
+        raw = data["fee_free_until"]
+        if raw in (None, ""):
+            org.fee_free_until = None
+        else:
+            from datetime import date
+            try:
+                org.fee_free_until = date.fromisoformat(str(raw)[:10])
+            except ValueError:
+                return jsonify({"error": "Free-until date must be YYYY-MM-DD"}), 400
+        audit(me, "client.fee_free_until", "organization", cid, org_id=cid, until=str(org.fee_free_until))
     audit(me, "client.update", "organization", cid, org_id=cid)
     db.session.commit()
     return jsonify(_summary(org))
+
+
+# ── The client's own Stripe account (they get paid directly; the platform's cut comes off each payment) ─────
+def _stripe_ready():
+    import stripe
+    import platform_config
+    platform_config.apply_stripe()
+    return bool(stripe.api_key)
+
+
+@clients_bp.route("/clients/<int:cid>/stripe/link", methods=["POST"])
+@jwt_required()
+@require_roles("platform_admin")
+def client_stripe_link(cid):
+    """A fresh Stripe setup link for this client (for when you sit with them). Expires within minutes."""
+    import stripe
+    from payments.stripe_routes import onboarding_link
+    me = get_current_user()
+    org = Organization.query.get_or_404(cid)
+    if not _stripe_ready():
+        return jsonify({"error": "Save your Stripe secret key in Server settings first"}), 503
+    try:
+        url = onboarding_link(org, back_path=f"/connect/return?client={cid}")
+    except stripe.StripeError as e:
+        db.session.rollback()
+        return jsonify({"error": f"Stripe refused: {getattr(e, 'user_message', None) or type(e).__name__}"}), 502
+    audit(me, "client.stripe_link", "organization", cid, org_id=cid)
+    db.session.commit()
+    return jsonify({"url": url, "payments": _payments(org)})
+
+
+@clients_bp.route("/clients/<int:cid>/stripe/refresh", methods=["POST"])
+@jwt_required()
+@require_roles("platform_admin")
+def client_stripe_refresh(cid):
+    import stripe
+    from payments.stripe_routes import _apply_account
+    org = Organization.query.get_or_404(cid)
+    if org.stripe_account_id and _stripe_ready():
+        try:
+            _apply_account(org, stripe.Account.retrieve(org.stripe_account_id))
+            db.session.commit()
+        except stripe.StripeError:
+            return jsonify({"error": "Couldn't get the account from Stripe right now"}), 502
+    return jsonify({"payments": _payments(org)})
+
+
+@clients_bp.route("/clients/<int:cid>/stripe/invite", methods=["POST"])
+@jwt_required()
+@require_roles("platform_admin")
+def client_stripe_invite(cid):
+    """Email the client's owner how to connect their Stripe account (a login link, not a setup link:
+    Stripe's own links expire within minutes, so the owner makes a fresh one in the app)."""
+    import platform_config
+    from mailer import send_mail_detail
+    from payments.stripe_routes import fee_terms
+    me = get_current_user()
+    org = Organization.query.get_or_404(cid)
+    owners = User.query.filter_by(org_id=cid, role="super_admin", is_active=True).all()
+    if not owners:
+        return jsonify({"error": "This client has no owner login yet. Add one with Edit first."}), 409
+    pct, src, free_until = fee_terms(org)
+    terms = (f"EstateCore keeps {pct:g}% of each online rent payment; the rest goes to your account." if pct > 0
+             else "There is no EstateCore fee on your rent payments" + (f" until {free_until.isoformat()}." if free_until else "."))
+    base = platform_config.base_url()
+    body = (f"Hello,\n\nTo collect rent online through EstateCore, connect your own Stripe account. Tenants' payments go "
+            f"straight into it and Stripe pays them out to your bank.\n\n1. Log in at {base}/\n2. Open Settings → Payments\n"
+            f"3. Tap \"Connect Stripe account\" and follow Stripe's steps (about 10 minutes; have your bank details and tax ID ready).\n\n"
+            f"{terms} Stripe's own processing fees are charged by Stripe to your account.\n\nThank you,\nEstateCore")
+    sent, problems = [], []
+    for o in owners:
+        ok, msg = send_mail_detail(o.email, "Connect your Stripe account to EstateCore", body, org_id=cid)
+        (sent if ok else problems).append(o.email if ok else msg)
+    audit(me, "client.stripe_invite", "organization", cid, org_id=cid, sent=len(sent))
+    db.session.commit()
+    if not sent:
+        return jsonify({"error": problems[0] if problems else "Email couldn't be sent"}), 422
+    return jsonify({"msg": f"Sent to {', '.join(sent)}"})

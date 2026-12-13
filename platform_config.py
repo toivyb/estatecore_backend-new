@@ -24,7 +24,8 @@ FIELDS = {
     "STRIPE_CONNECT_WEBHOOK_SECRET": ("payments", "Webhook signing secret (Connect)", "secret",
                                       {"pattern": r"whsec_[A-Za-z0-9]{10,}", "hint": "starts with whsec_"}),
     "STRIPE_CONNECT_COUNTRY": ("payments", "Country for new landlord Stripe accounts", "country", {"default": "US"}),
-    "PLATFORM_FEE_PERCENT": ("payments", "Your platform fee on each rent payment (%)", "number", {"min": 0, "max": 20, "default": 0}),
+    "PLATFORM_FEE_PERCENT": ("payments", "Your cut of each online rent payment (%) — default for every client", "number",
+                             {"min": 0, "max": 20, "default": 0, "hint": "a client can have its own % or a free period on its client page"}),
     # Web address
     "BASE_URL": ("site", "Public web address of the app", "url",
                  {"hint": "e.g. https://app.estatecorehq.com — used in payment and password-reset links"}),

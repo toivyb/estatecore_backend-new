@@ -17,13 +17,25 @@ export default function SplashScreen({ navigation }) {
         START.path = '';                                   // only once
         if (token) { if (alive) navigation.replace('ResetPassword', { token }); return; }
       }
+      let params;
       try {
         if (await authService.isAuthenticated()) {
           const user = await authService.getUser();
           target = !user ? 'Login' : user.role === 'tenant' ? 'TenantHome' : user.role === 'maintenance' ? 'MyJobs' : 'Dashboard';
+          // Back from Stripe's account setup: show where it stands
+          if (user && /^\/connect\/(return|refresh)\/?$/.test(START.path)) {
+            const cid = new URLSearchParams(START.search).get('client');
+            if (user.role === 'platform_admin' && cid) { target = 'ClientDetail'; params = { id: Number(cid) }; }
+            else if (user.role === 'super_admin' || user.role === 'platform_admin') target = 'Settings';
+            START.path = '';
+          }
         }
       } catch { target = 'Login'; }
-      if (alive) navigation.replace(target);
+      if (alive) {
+        if (params) { navigation.replace('Dashboard'); navigation.navigate(target, params); }
+        else if (target === 'Settings') { navigation.replace('Dashboard'); navigation.navigate('Settings'); }
+        else navigation.replace(target);
+      }
     })();
     return () => { alive = false; };
   }, [navigation]);

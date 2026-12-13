@@ -1,6 +1,6 @@
 // One client: their buildings, and under each building the tenants who live there. Add and edit from here.
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, RefreshControl } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, RefreshControl, Linking } from 'react-native';
 import { clientService, propertyService, tenantService, unitService } from '../api/services';
 import FormModal from '../components/FormModal';
 import BuildingList from '../components/BuildingList';
@@ -18,6 +18,14 @@ export default function ClientDetailScreen({ navigation, route }) {
   const [addTenant, setAddTenant] = useState(null);      // building the new tenant goes into ({} = any)
   const [edit, setEdit] = useState(false);
   const [vacant, setVacant] = useState([]);
+  const [feeEdit, setFeeEdit] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const stripeAction = async (fn, after) => {
+    setBusy(true);
+    try { const r = await fn(); if (after) await after(r); await load(true); }
+    catch (e) { Alert.alert('Stripe', e.message); }
+    finally { setBusy(false); }
+  };
 
   const load = useCallback(async (silent) => {
     if (!silent) setLoading(true);
@@ -58,6 +66,38 @@ export default function ClientDetailScreen({ navigation, route }) {
           <Text style={s.name}>{c.owners.length ? c.owners.map(o => `${o.name} · ${o.email}`).join('\n') : 'None yet'}</Text>
           <Text style={[s.sub, { marginTop: 8 }]}>{c.property_list.length} building{c.property_list.length === 1 ? '' : 's'} · {c.tenant_list.length} tenant{c.tenant_list.length === 1 ? '' : 's'} · {money(owed)} owed</Text>
         </View>
+
+        {(() => {
+          const p = c.payments || {};
+          const st = { ready: ['✅ Ready: rent goes straight to their Stripe account', '#34d399'],
+                       incomplete: ['⏳ Stripe setup started but not finished', '#f59e0b'],
+                       not_connected: ['⚠️ No Stripe account yet: tenants can only pay cash/bank', '#f59e0b'] }[p.stripe] || ['', '#94a3b8'];
+          const fee = p.fee_source === 'free' ? `No fee until ${p.fee_free_until} (free period), then ${p.fee_after_free}%`
+            : `${p.fee_percent}% of each online rent payment (${p.fee_source === 'client' ? 'this client' : 'your default'})`;
+          return (
+            <View style={s.card}>
+              <Text style={s.sub}>Payments</Text>
+              <Text style={[s.name, { color: st[1] }]}>{st[0]}</Text>
+              <Text style={[s.sub, { marginTop: 6 }]}>Your cut: {fee}</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                {p.stripe !== 'ready' ? (
+                  <TouchableOpacity style={s.smallBtn} disabled={busy} onPress={() => stripeAction(() => clientService.stripeInvite(id), (r) => Alert.alert('Email sent', r.msg))}>
+                    <Text style={s.smallBtnText}>Email setup steps to owner</Text>
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity style={s.smallBtn} disabled={busy} onPress={() => stripeAction(() => clientService.stripeLink(id), (r) => Linking.openURL(r.url))}>
+                  <Text style={s.smallBtnText}>{p.stripe === 'ready' ? 'Update Stripe details' : 'Open Stripe setup now'}</Text>
+                </TouchableOpacity>
+                {p.stripe_account_id ? (
+                  <TouchableOpacity style={s.smallBtn} disabled={busy} onPress={() => stripeAction(() => clientService.stripeRefresh(id))}>
+                    <Text style={s.smallBtnText}>Refresh</Text>
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity style={s.smallBtn} onPress={() => setFeeEdit(true)}><Text style={s.smallBtnText}>Change fee</Text></TouchableOpacity>
+              </View>
+            </View>
+          );
+        })()}
 
         <View style={s.actions}>
           <TouchableOpacity style={s.action} onPress={() => navigation.navigate('Broadcast', { clientId: id, clientName: c.name, properties: c.property_list.map(p => ({ id: p.id, name: p.name })) })}>
@@ -109,6 +149,18 @@ export default function ClientDetailScreen({ navigation, route }) {
           }
         }} />
 
+      <FormModal visible={feeEdit} title={`Your cut from ${c.name}`} submitLabel="Save"
+        initialValues={{ fee: c.payments && c.payments.fee_override != null ? String(c.payments.fee_override) : '', free_until: (c.payments && c.payments.fee_free_until) || '' }}
+        fields={[
+          { key: 'fee', label: '% of each online rent payment', keyboard: 'numeric', placeholder: 'leave empty = your default (Server settings)' },
+          { key: 'free_until', label: 'No fee until (free period)', placeholder: 'YYYY-MM-DD, or empty' },
+        ]}
+        onClose={() => setFeeEdit(false)}
+        onSubmit={async (v) => {
+          await clientService.update(id, { platform_fee_percent: (v.fee || '').trim(), fee_free_until: (v.free_until || '').trim() });
+          await load(true);
+        }} />
+
       <FormModal visible={edit} title="Edit client" submitLabel="Save" initialValues={{ name: c.name }}
         fields={[
           { key: 'name', label: 'Client / company name', required: true },
@@ -130,6 +182,8 @@ const s = StyleSheet.create({
   card: { backgroundColor: '#13161f', borderRadius: 12, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: '#1e2130' },
   name: { fontSize: 15, fontWeight: '600', color: '#e2e8f0' }, sub: { fontSize: 12, color: '#64748b', marginTop: 3 },
   actions: { flexDirection: 'row', gap: 10, marginBottom: 4 },
+  smallBtn: { backgroundColor: '#1e3a5f', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7 },
+  smallBtnText: { color: '#93c5fd', fontWeight: '600', fontSize: 12 },
   action: { flex: 1, backgroundColor: '#1e3a5f', borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
   actionText: { color: '#93c5fd', fontWeight: '700', fontSize: 14 },
   sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 18, marginBottom: 10 },

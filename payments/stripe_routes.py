@@ -47,10 +47,54 @@ def _admin_org():
     return org, None
 
 
-def _platform_fee_cents(amount_cents):
+def fee_terms(org):
+    """(percent, source, free_until) — what the platform keeps from this client's online rent payments."""
+    from datetime import date
     import platform_config
-    pct = platform_config.get_float("PLATFORM_FEE_PERCENT")
+    free_until = getattr(org, "fee_free_until", None) if org else None
+    if free_until and date.today() <= free_until:
+        return 0.0, "free", free_until
+    if org is not None and getattr(org, "platform_fee_percent", None) is not None:
+        return float(org.platform_fee_percent), "client", free_until
+    return platform_config.get_float("PLATFORM_FEE_PERCENT"), "default", free_until
+
+
+def _platform_fee_cents(amount_cents, org=None):
+    """The platform's cut, taken by Stripe from the payment (application fee); the rest settles to the client."""
+    pct = fee_terms(org)[0]
     return int(round(amount_cents * pct / 100)) if pct > 0 else 0
+
+
+def create_connected_account(org, business_type=None):
+    """The client's own Stripe account, set up the same way as SpaceCore: Stripe handles risk and losses and
+    charges its processing fees to the client's account; the client logs in to their own Stripe dashboard.
+    Rent is charged on that account and the platform's cut comes off each payment."""
+    import platform_config
+    acct = stripe.Account.create(
+        country=platform_config.get("STRIPE_CONNECT_COUNTRY", "US"),
+        controller={"losses": {"payments": "stripe"}, "fees": {"payer": "account"},
+                    "requirement_collection": "stripe", "stripe_dashboard": {"type": "full"}},
+        capabilities={"card_payments": {"requested": True}, "us_bank_account_ach_payments": {"requested": True}},
+        business_type=business_type or None,
+        business_profile={"name": (org.name or "")[:100] or None},
+        metadata={"org_id": str(org.id)},
+    )
+    org.stripe_account_id = acct["id"]
+    db.session.commit()
+    return acct
+
+
+def onboarding_link(org, back_path="/connect/return"):
+    """A fresh Stripe setup link (they expire within minutes, so make one each time)."""
+    import platform_config
+    base_url = platform_config.base_url()
+    if not org.stripe_account_id:
+        create_connected_account(org)
+    return stripe.AccountLink.create(
+        account=org.stripe_account_id,
+        refresh_url=f"{base_url}/connect/refresh", return_url=f"{base_url}{back_path}",
+        type="account_onboarding",
+    )["url"]
 
 
 # ── Stripe Connect onboarding (landlord = merchant of record) ─────────────────
@@ -64,27 +108,15 @@ def connect_onboard():
     org, err = _admin_org()
     if err:
         return err
-    base_url = __import__("platform_config").base_url()
     try:
         if not org.stripe_account_id:
-            acct = stripe.Account.create(
-                type="express", country=__import__("platform_config").get("STRIPE_CONNECT_COUNTRY", "US"),
-                capabilities={"card_payments": {"requested": True}, "transfers": {"requested": True}},
-                business_type=(request.get_json(silent=True) or {}).get("business_type") or None,
-                metadata={"org_id": str(org.id)},
-            )
-            org.stripe_account_id = acct["id"]
-            db.session.commit()
-        link = stripe.AccountLink.create(
-            account=org.stripe_account_id,
-            refresh_url=f"{base_url}/connect/refresh", return_url=f"{base_url}/connect/return",
-            type="account_onboarding",
-        )
+            create_connected_account(org, (request.get_json(silent=True) or {}).get("business_type"))
+        url = onboarding_link(org)
     except stripe.StripeError as e:
         db.session.rollback()
         current_app.logger.warning("Stripe Connect onboarding failed: %s", e)
-        return jsonify({"error": "Could not start Stripe onboarding"}), 502
-    return jsonify({"onboarding_url": link["url"], "account_id": org.stripe_account_id})
+        return jsonify({"error": f"Could not start Stripe setup: {getattr(e, 'user_message', None) or type(e).__name__}"}), 502
+    return jsonify({"onboarding_url": url, "account_id": org.stripe_account_id})
 
 
 @payments_bp.route("/connect/status", methods=["GET"])
@@ -100,8 +132,10 @@ def connect_status():
             db.session.commit()
         except stripe.StripeError:
             current_app.logger.warning("Could not refresh Stripe account %s", org.stripe_account_id)
+    pct, src, free_until = fee_terms(org)
     return jsonify({"connected": bool(org.stripe_account_id), "charges_enabled": bool(org.stripe_charges_enabled),
-                    "details_submitted": bool(org.stripe_details_submitted)})
+                    "details_submitted": bool(org.stripe_details_submitted),
+                    "platform_fee_percent": pct, "fee_free_until": free_until.isoformat() if free_until else None})
 
 
 def _apply_account(org, acct):
@@ -164,7 +198,7 @@ def create_checkout_session():
         if pay_amount < 1.0 or pay_amount > owed + 0.004:
             return jsonify({"error": f"Pay between $1.00 and the ${owed:.2f} still owed", "code": "BAD_AMOUNT"}), 422
     amount_cents = int(round(pay_amount * 100))
-    fee = _platform_fee_cents(amount_cents)
+    fee = _platform_fee_cents(amount_cents, org)
     pi_data = {"application_fee_amount": fee} if fee else {}
 
     try:

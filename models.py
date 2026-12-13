@@ -307,6 +307,10 @@ class Organization(db.Model):
     # 'primary' = EstateCore runs the business. 'shadow' = another platform stays the system of record:
     # EstateCore mirrors it read-only and never charges, bills, applies late fees or records payments.
     operating_mode = db.Column(db.String(10), default="primary", server_default="primary")
+    # The platform's cut of each online rent payment for this client: NULL = the platform default
+    # (Server settings → Your platform fee). No cut at all until fee_free_until (a free trial).
+    platform_fee_percent = db.Column(db.Float, nullable=True)
+    fee_free_until = db.Column(db.Date, nullable=True)
 
 
 class LoginAttempt(db.Model):

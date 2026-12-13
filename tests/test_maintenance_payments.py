@@ -167,7 +167,7 @@ def test_checkout_blocked_until_connected_then_charges_landlord_account(client, 
     assert calls[0]["metadata"]["org_id"] == str(world["A"]["org"])
 
 
-def test_onboarding_admin_only_and_creates_express_account(client, auth, world, monkeypatch):
+def test_onboarding_admin_only_and_creates_stripe_managed_account(client, auth, world, monkeypatch):
     import stripe
     import models as M
     monkeypatch.setattr(stripe, "api_key", "sk_test_x")
@@ -178,9 +178,10 @@ def test_onboarding_admin_only_and_creates_express_account(client, auth, world, 
     r = client.post("/payments/connect/onboard", headers=auth.adminA)
     assert r.status_code == 200 and r.get_json()["onboarding_url"].startswith("https://connect.stripe.test")
     assert M.Organization.query.get(world["A"]["org"]).stripe_account_id == "acct_new"
-    assert created[0]["type"] == "express"
+    assert created[0]["controller"]["losses"]["payments"] == "stripe" and created[0]["controller"]["fees"]["payer"] == "account"
     client.post("/payments/connect/onboard", headers=auth.adminA)
     assert len(created) == 1                                                   # account reused, not duplicated
     monkeypatch.setattr(stripe.Account, "retrieve", staticmethod(lambda a: {"charges_enabled": True, "details_submitted": True}))
     st = client.get("/payments/connect/status", headers=auth.adminA).get_json()
-    assert st == {"connected": True, "charges_enabled": True, "details_submitted": True}
+    assert st == {"connected": True, "charges_enabled": True, "details_submitted": True,
+                  "platform_fee_percent": 0.0, "fee_free_until": None}

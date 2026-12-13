@@ -98,11 +98,18 @@ export default function SettingsScreen({ navigation }) {
           {d.shared_with_clients ? (
             <TouchableOpacity style={[s.btn, { alignSelf: 'flex-start', marginTop: 10 }]} onPress={() => navigation.navigate('ServerSettings')}><Text style={s.btnText}>Server settings (Stripe keys, rent rules…)</Text></TouchableOpacity>
           ) : null}
-          <Text style={[s.status, { marginTop: 12 }]}>{ready ? '✅ Your Stripe account is connected for receiving rent' : 'Your account for receiving rent is not connected yet'}</Text>
+          {!d.shared_with_clients ? <Text style={[s.status, { marginTop: 12 }]}>{ready ? '✅ Your Stripe account is connected for receiving rent' : 'Your account for receiving rent is not connected yet'}</Text> : null}
+          {stripe && !stripe.error && !d.shared_with_clients ? (
+            <Text style={s.sub}>Tenants' online payments go straight into your own Stripe account and Stripe pays them out to your bank. {Number(stripe.platform_fee_percent) > 0 ? `EstateCore keeps ${stripe.platform_fee_percent}% of each online payment.` : `No EstateCore fee${stripe.fee_free_until ? ` until ${stripe.fee_free_until}` : ''}.`} Stripe's processing fees are charged by Stripe to your account.</Text>
+          ) : null}
+          {d.shared_with_clients ? (
+            <Text style={s.sub}>As platform admin you don't connect an account here: each client connects their own (from their client page or their Settings), and your cut lands in the Stripe account whose secret key is saved in Server settings.</Text>
+          ) : (
           <View style={s.btnRow}>
             <TouchableOpacity style={s.btn} disabled={busy} onPress={connect}><Text style={s.btnText}>{ready ? 'Open Stripe setup' : 'Connect Stripe account'}</Text></TouchableOpacity>
             <TouchableOpacity style={s.btn2} onPress={load}><Text style={s.btn2Text}>Refresh status</Text></TouchableOpacity>
           </View>
+          )}
         </View>
       </ScrollView>
 

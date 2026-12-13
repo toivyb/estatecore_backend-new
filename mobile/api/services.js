@@ -281,6 +281,10 @@ export const clientService = {
   get:    (id)       => apiClient.get(`/clients/${id}`),
   create: (d)        => apiClient.post('/clients', d),
   update: (id, d)    => apiClient.patch(`/clients/${id}`, d),
+  // The client's own Stripe account (rent goes to them; the platform's cut comes off each payment)
+  stripeLink:    (id) => apiClient.post(`/clients/${id}/stripe/link`, {}),
+  stripeRefresh: (id) => apiClient.post(`/clients/${id}/stripe/refresh`, {}),
+  stripeInvite:  (id) => apiClient.post(`/clients/${id}/stripe/invite`, {}),
 };
 
 export const authApi = {

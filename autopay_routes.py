@@ -250,7 +250,7 @@ def charge_invoice(invoice, pm):
     if PaymentRecord.query.filter_by(invoice_id=invoice.id, status="pending").filter(PaymentRecord.method.like("stripe_autopay%")).first():
         return "skipped"             # an earlier bank payment is still settling
     cents = int(round(owed * 100))
-    fee = _platform_fee_cents(cents)
+    fee = _platform_fee_cents(cents, org)
     try:
         kw = {"application_fee_amount": fee} if fee else {}
         pi = stripe.PaymentIntent.create(
