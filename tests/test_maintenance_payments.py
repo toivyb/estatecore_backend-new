@@ -29,34 +29,45 @@ def test_maintenance_rejects_bad_status_and_foreign_tenant(client, auth, world):
     assert r.status_code == 404
 
 
-def test_tenant_cash_claim_does_not_mark_invoice_paid(client, auth, world):
-    A = world["A"]
-    r = client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 1000, "method": "cash"})
-    assert r.status_code in (200, 201), r.get_json()
+def _pending_claim(world, amount=1000):
+    """A payment waiting for staff to confirm (e.g. an older tenant claim, or a bank payment still settling)."""
     import models as M
+    from extensions import db
+    A = world["A"]
+    pr = M.PaymentRecord(tenant_id=A["tenant"], invoice_id=A["inv"], amount_paid=amount, method="cash", status="pending")
+    db.session.add(pr)
+    db.session.commit()
+    return pr.id
+
+
+def test_tenant_cannot_record_cash_or_any_offline_payment(client, auth, world):
+    import models as M
+    A = world["A"]
+    for method in ("cash", "bank_transfer", "cheque", "card"):
+        r = client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 1000, "method": method})
+        assert r.status_code == 403 and r.get_json()["code"] == "STAFF_RECORDS_PAYMENTS"
     assert M.RentInvoice.query.get(A["inv"]).is_paid is False
-    pend = client.get("/payments/pending", headers=auth.adminA).get_json()
-    assert len(pend) == 1
-    pid = pend[0]["id"]
-    # tenant cannot confirm own claim
+    assert M.PaymentRecord.query.filter_by(invoice_id=A["inv"]).count() == 0
+    assert client.get("/payments/pending", headers=auth.adminA).get_json() == []
+    # nor through the staff routes
+    assert client.post(f"/tenants/{A['tenant']}/payments", headers=auth.tenantA, json={"amount": 10}).status_code in (401, 403)
+    assert client.post("/payments/record-cash", headers=auth.tenantA, json={"invoice_id": A["inv"], "amount_paid": 10}).status_code == 403
+
+
+def test_pending_claim_needs_staff_to_confirm(client, auth, world):
+    import models as M
+    A = world["A"]
+    pid = _pending_claim(world)
+    assert M.RentInvoice.query.get(A["inv"]).is_paid is False
     assert client.post(f"/payments/{pid}/confirm", headers=auth.tenantA, json={"action": "confirm"}).status_code == 403
-    # admin confirms -> paid
     assert client.post(f"/payments/{pid}/confirm", headers=auth.adminA, json={"action": "confirm"}).status_code == 200
     assert M.RentInvoice.query.get(A["inv"]).is_paid is True
-    # second confirm is refused
     assert client.post(f"/payments/{pid}/confirm", headers=auth.adminA, json={"action": "confirm"}).status_code == 400
-
-
-def test_tenant_card_claim_rejected_and_wrong_amount_rejected(client, auth, world):
-    A = world["A"]
-    assert client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 1000, "method": "card"}).status_code == 400
-    assert client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 99999, "method": "cash"}).status_code == 422   # can't overpay; part-payments are fine
 
 
 def test_admin_reject_leaves_invoice_unpaid(client, auth, world):
     A = world["A"]
-    client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 1000, "method": "cash"})
-    pid = client.get("/payments/pending", headers=auth.adminA).get_json()[0]["id"]
+    pid = _pending_claim(world)
     assert client.post(f"/payments/{pid}/confirm", headers=auth.adminA, json={"action": "reject", "note": "no cash"}).status_code == 200
     import models as M
     assert M.RentInvoice.query.get(A["inv"]).is_paid is False

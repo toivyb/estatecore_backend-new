@@ -134,25 +134,26 @@ export default function TenantHomeScreen({ navigation }) {
       <FormModal
         visible={!!payFor}
         title={payFor ? `Pay ${(payFor.description || 'rent').toLowerCase()}` : ''}
-        submitLabel="Pay"
-        initialValues={payFor ? { amount: String(payFor.balance), method: 'card' } : {}}
+        submitLabel="Pay online"
+        initialValues={payFor ? { amount: String(payFor.balance) } : {}}
         fields={[
           { key: 'amount', label: payFor ? `Amount (you owe ${money(payFor.balance)}; pay all or part)` : 'Amount', keyboard: 'numeric', required: true },
-          { key: 'method', label: 'How', type: 'custom', render: (v, set) => (
-            <Chips value={v || 'card'} onChange={set} options={[{ key: 'card', label: 'Card' }, { key: 'cash', label: 'Cash' }, { key: 'bank_transfer', label: 'Bank transfer' }]} />) },
+          { key: 'note', label: 'How', type: 'custom', render: () => (
+            <Text style={{ color: '#94a3b8', fontSize: 13, lineHeight: 18 }}>You'll pay online by card on Stripe's secure page. Paying cash, cheque or by bank transfer? Give it to your property manager; they record it and it shows here.</Text>) },
         ]}
         onClose={() => setPayFor(null)}
         onSubmit={async (v) => {
           const amount = parseFloat(v.amount);
           if (!(amount > 0)) throw new Error('Enter an amount');
           if (amount > payFor.balance + 0.004) throw new Error(`That is more than the ${money(payFor.balance)} you owe`);
-          if ((v.method || 'card') === 'card') {
+          try {
             const { checkout_url } = await portalService.startCardPayment(payFor.id, amount);
             await Linking.openURL(checkout_url);
-          } else {
-            await portalService.payInvoice(payFor.id, { method: v.method, amount });
-            Alert.alert('Payment noted', 'Your property manager will confirm it once they receive the money.');
-            await reloadInvoices();
+          } catch (e) {
+            if (/not enabled|CONNECT_NOT_READY|not configured/i.test(e.message || '')) {
+              throw new Error("Online payment isn't switched on for your building yet. Pay your property manager directly; they'll record it.");
+            }
+            throw e;
           }
         }}
       />

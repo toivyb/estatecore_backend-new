@@ -57,19 +57,16 @@ def test_invoice_status_partial_late_and_pay_ahead(client, world, auth, app):
     rows = client.get("/portal/invoices", headers=auth.tenantA).get_json()
     row = [r for r in rows if r["id"] == A["inv"]][0]
     assert row["status"] == "late" and row["days_late"] == 10 and row["balance"] > 0
-    # a part-payment claim is accepted, confirmed by admin, and the invoice stays LATE (not paid)
-    r = client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": 100, "method": "cash"})
+    # a part-payment recorded by the manager: the invoice stays LATE (not paid)
+    r = client.post(f"/tenants/{A['tenant']}/payments", headers=auth.adminA, json={"amount": 100, "method": "cash", "invoice_id": A["inv"]})
     assert r.status_code == 201
-    pid = r.get_json()["payment_id"]
-    assert client.post(f"/payments/{pid}/confirm", headers=auth.adminA, json={"action": "confirm"}).status_code == 200
     row = [r for r in client.get("/portal/invoices", headers=auth.tenantA).get_json() if r["id"] == A["inv"]][0]
     assert row["status"] == "late" and row["paid_so_far"] == 100 and row["is_paid"] is False
     tenants = client.get("/tenants", headers=auth.adminA).get_json()
     assert [x for x in tenants if x["id"] == A["tenant"]][0]["rent_status"] == "late"
     # paying the remainder clears it
     rest = row["balance"]
-    r = client.post(f"/portal/pay/{A['inv']}", headers=auth.tenantA, json={"amount": rest, "method": "cash"})
-    client.post(f"/payments/{r.get_json()['payment_id']}/confirm", headers=auth.adminA, json={"action": "confirm"})
+    client.post(f"/tenants/{A['tenant']}/payments", headers=auth.adminA, json={"amount": rest, "method": "cash", "invoice_id": A["inv"]})
     row = [r for r in client.get("/portal/invoices", headers=auth.tenantA).get_json() if r["id"] == A["inv"]][0]
     assert row["status"] == "paid"
     # pay ahead: next month's invoice appears as 'upcoming' and can be paid early

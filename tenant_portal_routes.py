@@ -182,95 +182,12 @@ def payment_history():
 @portal_bp.route("/portal/pay/<int:invoice_id>", methods=["POST"])
 @jwt_required()
 def pay_invoice(invoice_id):
-    """
-    Mark an invoice as paid via cash / bank transfer.
-    For card payments, use the Stripe routes (/payments/checkout).
-    Body: { "method": "cash" | "bank_transfer", "amount": float (optional) }
-    """
-    tenant  = _get_tenant()
-    invoice = RentInvoice.query.filter_by(id=invoice_id, tenant_id=tenant.id).first_or_404()
-
-    if invoice.is_paid:
-        return jsonify({"msg": "Invoice already paid"}), 400
-
-    data   = request.get_json() or {}
-    method = data.get("method", "cash")
-
-    # Security: include any accrued late fees in the amount owed
-    fees = LateFeeCharge.query.filter_by(invoice_id=invoice.id).all()
-    fee_total = sum(f.amount for f in fees)
-    from payments.stripe_routes import confirmed_paid
-    total_due = round(max(invoice.amount_due + fee_total - confirmed_paid(invoice), 0), 2)   # remaining balance
-
-    from integrations_routes import shadow_block
-    blocked = shadow_block(tenant.org_id, "Paying through EstateCore")
-    if blocked:
-        return blocked
-
-    amount = data.get("amount")
-    if amount is None:
-        # Caller omitted amount — tell them what they owe
-        return jsonify({
-            "error": "amount is required",
-            "amount_due":  invoice.amount_due,
-            "late_fees":   fee_total,
-            "total_due":   total_due,
-        }), 400
-
-    try:
-        amount = float(amount)
-    except (TypeError, ValueError):
-        return jsonify({"error": "amount must be a number"}), 400
-
-    if amount <= 0 or amount > total_due + 0.004:     # part-payments are welcome; overpaying one invoice is not
-        return jsonify({
-            "error": f"Enter an amount between $0.01 and the ${total_due:.2f} still owed",
-            "amount_due":  invoice.amount_due,
-            "late_fees":   fee_total,
-            "total_due":   total_due,
-            "submitted":   amount,
-        }), 422
-
-    # Card payments go through Stripe; this route is cash/bank only.
-    # Cash/bank payments are PENDING until an admin confirms money was received.
-    # We never mark is_paid=True here — that happens when admin confirms.
-    MANUAL_METHODS = {"cash", "bank_transfer", "bank transfer", "cheque", "check"}
-    if method.lower() not in MANUAL_METHODS:
-        return jsonify({
-            "error": "Use the Stripe payment route (/payments/checkout) for card payments.",
-            "hint":  "Accepted methods for this route: cash, bank_transfer, cheque",
-        }), 400
-
-    pr = PaymentRecord(
-        tenant_id    = tenant.id,
-        invoice_id   = invoice.id,
-        amount_paid  = amount,
-        payment_date = datetime.utcnow(),
-        method       = method,
-        status       = "pending",   # admin must confirm before invoice is marked paid
-    )
-    db.session.add(pr)
-
-    # Notify tenant that claim was received (not confirmed yet)
-    notif = Notification(
-        user_id    = tenant.id,
-        title      = "Payment Claim Received",
-        body       = (
-            f"Your ${amount:.2f} {method} payment claim for invoice #{invoice.id} "
-            f"is pending admin confirmation. You will be notified when it is verified."
-        ),
-        type       = "payment",
-        is_read    = False,
-        created_at = datetime.utcnow(),
-    )
-    db.session.add(notif)
-    db.session.commit()
-
-    return jsonify({
-        "msg":        "Payment claim recorded — awaiting admin confirmation",
-        "payment_id": pr.id,
-        "status":     "pending",
-    }), 201
+    """Tenants can't record cash, cheque or bank-transfer payments themselves: only staff record money they
+    actually received (POST /tenants/<id>/payments). Tenants pay online (card or bank account through Stripe)."""
+    _get_tenant()
+    return jsonify({"error": "Cash, cheque and bank-transfer payments are recorded by your property manager when they "
+                             "receive them. To pay yourself, use Pay online with a card.",
+                    "code": "STAFF_RECORDS_PAYMENTS"}), 403
 
 
 # ─── My Maintenance Requests ─────────────────────────────────────────────────

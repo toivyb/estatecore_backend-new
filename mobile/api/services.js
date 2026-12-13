@@ -150,7 +150,6 @@ export const portalService = {
   getInvoices:        (unpaidOnly)  =>
     apiClient.get(`/portal/invoices${unpaidOnly ? '?paid=false' : ''}`),
   getPayments:        ()            => apiClient.get('/portal/payments'),
-  payInvoice:         (id, data)    => apiClient.post(`/portal/pay/${id}`, data),
   // Card payment: returns { checkout_url } on the landlord's own Stripe account
   startCardPayment:   (invoiceId, amount) => apiClient.post('/payments/create-checkout-session', amount ? { invoice_id: invoiceId, amount } : { invoice_id: invoiceId }),
   payAhead:           ()            => apiClient.post('/portal/invoices/upcoming', {}),

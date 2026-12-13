@@ -4,9 +4,13 @@ from tests.conftest import login
 def test_totals_count_only_confirmed_money_and_real_balances(client, world, auth):
     A = world["A"]
     inv = A["inv"]
-    # tenant claims a cash payment of 400 (pending) -> not income yet, balance unchanged
+    # a pending (unconfirmed) payment of 400 -> not income yet, balance unchanged
     t = login(client, A["tenant_email"])
-    assert client.post(f"/portal/pay/{inv}", json={"method": "cash", "amount": 400}, headers=t).status_code in (200, 201)
+    assert client.post(f"/portal/pay/{inv}", json={"method": "cash", "amount": 400}, headers=t).status_code == 403   # tenants can't record cash
+    import models as M
+    from extensions import db
+    db.session.add(M.PaymentRecord(tenant_id=A["tenant"], invoice_id=inv, amount_paid=400, method="bank_transfer", status="pending"))
+    db.session.commit()
     s = client.get("/reports/summary", headers=auth.adminA).get_json()
     assert s["total_collected"] == 0 and s["total_outstanding"] == 1000
     d = client.get("/dashboard/metrics", headers=auth.adminA).get_json()
