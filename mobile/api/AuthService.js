@@ -163,6 +163,32 @@ class AuthService {
     return res.json().catch(() => ({}));
   }
 
+  // New client signs up (public; only when sign-up is switched on). Logs the new owner in.
+  async signupPlans() {
+    this.assertConfigured();
+    const res = await fetch(`${BASE_URL}/signup/plans`, { headers: { 'X-Project-ID': PROJECT_ID } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Couldn't load the plans (HTTP ${res.status})`);
+    return data;
+  }
+
+  async signup(body) {
+    this.assertConfigured();
+    const res = await fetch(`${BASE_URL}/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Project-ID': PROJECT_ID },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 429) throw new Error('Too many sign-ups from this connection. Try again later.');
+    if (!res.ok) throw new Error(data.error || data.msg || `Sign-up failed (HTTP ${res.status})`);
+    const token = data.access_token || data.token;
+    await this.saveToken(token);
+    await this.saveRefreshToken(data.refresh_token);
+    await this.saveUser(data.user);
+    return { token, user: data.user };
+  }
+
   // Sign in with the ID token Google's button gave the browser
   async loginWithGoogle(credential) {
     this.assertConfigured();

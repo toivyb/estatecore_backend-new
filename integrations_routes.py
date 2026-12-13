@@ -190,10 +190,14 @@ def test_connection(cid):
         return err
     conn = _own(cid, org)
     try:
-        records = RestAdapter(conn.provider, decrypt_config(conn.config_encrypted)).fetch_all()
+        ad = RestAdapter(conn.provider, decrypt_config(conn.config_encrypted))
+        records = ad.fetch_all()
     except Exception as e:      # noqa: BLE001
         return jsonify({"ok": False, "error": _safe_err(e)}), 200
-    return jsonify({"ok": True, "counts": {k: len(v) for k, v in records.items()}, "sample": {k: v[:2] for k, v in records.items()}})
+    # what a dry run would do, so nothing is written until it looks right
+    preview = core.apply_records(org.id, conn.provider, records, dry_run=True)
+    return jsonify({"ok": True, "counts": {k: len(v) for k, v in records.items()}, "sample": {k: v[:2] for k, v in records.items()},
+                    "check": getattr(ad, "seen", {}), "would_do": preview})
 
 
 def _safe_err(e):

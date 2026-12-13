@@ -35,6 +35,7 @@ def _summary(org):
     owners = User.query.filter_by(org_id=org.id, role="super_admin").order_by(User.id).all()
     return {"id": org.id, "name": org.name, "operating_mode": org.operating_mode or "primary",
             "payments": _payments(org),
+            "plan": __import__("plans").plan_info(org),
             "created_at": org.created_at.isoformat() if org.created_at else None,
             "properties": Property.query.filter_by(org_id=org.id).count(),
             "tenants": User.query.filter_by(org_id=org.id, role="tenant").count(),

@@ -32,7 +32,7 @@ def _on(client, auth):
 
 
 def test_google_button_only_when_set_up(client, world, auth, google):
-    assert client.get("/auth/config").get_json() == {"google_client_id": None}
+    assert client.get("/auth/config").get_json()["google_client_id"] is None
     assert client.post("/auth/google", json={"credential": google("tenantA@test.com")}).status_code == 503
     assert client.put("/platform/settings", headers=auth.root, json={"values": {"GOOGLE_CLIENT_ID": "nope"}, "password": PW}).status_code == 400
     _on(client, auth)

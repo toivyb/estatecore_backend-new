@@ -1,0 +1,203 @@
+"""Client plans like SpaceCore: self sign-up, free trial, card on file, setup fee after the trial, grace, pause."""
+from datetime import date, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.fixture()
+def open_signup(monkeypatch):
+    monkeypatch.setenv("SIGNUP_OPEN", "yes")
+
+
+def _signup(client, **kw):
+    body = {"company": "Hudson Rentals", "name": "Mia Hudson", "email": "mia@hudson.test", "password": "a-long-password-1",
+            "plan": "access", "cycle": "monthly"}
+    body.update(kw)
+    return client.post("/signup", json=body)
+
+
+def test_signup_is_closed_by_default(client, world):
+    assert client.get("/signup/plans").get_json()["open"] is False
+    assert _signup(client).status_code == 403
+    assert client.get("/auth/config").get_json()["signup_open"] is False
+
+
+def test_signup_creates_client_on_trial_and_logs_in(client, world, open_signup):
+    plans = client.get("/signup/plans").get_json()
+    assert [p["price_month"] for p in plans["plans"]] == [99, 149, 199] and plans["trial_days"] == 30
+    assert plans["plans"][0]["price_year"] == 99 * 12 and plans["setup_fee"] == 995 and plans["setup_fee_yearly"] == 495
+    r = _signup(client)
+    assert r.status_code == 201, r.get_data(as_text=True)
+    h = {"Authorization": f"Bearer {r.get_json()['access_token']}"}
+    assert r.get_json()["user"]["role"] == "super_admin"
+    info = client.get("/billing", headers=h).get_json()
+    assert info["status"] == "trialing" and info["plan"] == "access" and info["trial_days_left"] == 30
+    assert info["price"] == 149 and info["setup_fee"] == 995 and info["card_on_file"] is False
+    # same email again, weak password, bot field
+    assert _signup(client).status_code == 409
+    assert _signup(client, email="x@y.test", password="short").status_code == 400
+    assert _signup(client, email="z@y.test", website="spam").status_code == 400
+    # their own new client is empty: they can't see anyone else's buildings
+    assert client.get("/properties", headers=h).get_json() in ([], {"properties": []}) or len(client.get("/properties", headers=h).get_json()) == 0
+
+
+def test_existing_clients_are_exempt(client, auth):
+    info = client.get("/billing", headers=auth.ownerA).get_json()
+    assert info["exempt"] is True
+    assert client.get("/gates", headers=auth.adminA).status_code != 403
+
+
+def _org(app, email="mia@hudson.test"):
+    from extensions import db
+    from models import Organization, User
+    u = User.query.filter_by(email=email).first()
+    return db.session.get(Organization, u.org_id)
+
+
+def test_plan_features(client, world, open_signup, app):
+    from extensions import db
+    r = _signup(client, plan="essentials")
+    h = {"Authorization": f"Bearer {r.get_json()['access_token']}"}
+    g = client.get("/gates", headers=h)
+    assert g.status_code == 403 and g.get_json()["code"] == "PLAN_UPGRADE"
+    assert client.get("/ai/dashboard", headers=h).status_code == 403
+    assert client.get("/properties", headers=h).status_code == 200
+    r = client.post("/billing/plan", json={"plan": "access"}, headers=h)       # no card yet: just switches
+    assert r.status_code == 200 and r.get_json()["plan"] == "access"
+    assert client.get("/gates", headers=h).status_code == 200
+    assert client.get("/ai/dashboard", headers=h).status_code == 403
+
+
+def test_trial_without_card_then_grace_then_pause(client, world, open_signup, app):
+    from extensions import db
+    from models import Notification
+    import plans
+    r = _signup(client)
+    h = {"Authorization": f"Bearer {r.get_json()['access_token']}"}
+    org = _org(app)
+    end = org.trial_ends
+    assert plans.daily_check(end - timedelta(days=2))["trial_reminders"] == 1
+    assert plans.daily_check(end - timedelta(days=2))["trial_reminders"] == 0           # once
+    plans.daily_check(end + timedelta(days=1))
+    db.session.refresh(org)
+    assert org.plan_status == "past_due" and org.past_due_since == end
+    assert client.get("/properties", headers=h).status_code == 200                       # still working in the grace period
+    plans.daily_check(end + timedelta(days=30))
+    db.session.refresh(org)
+    assert org.plan_status == "suspended"
+    r = client.get("/properties", headers=h)
+    assert r.status_code == 402 and r.get_json()["code"] == "ACCOUNT_PAUSED"
+    assert client.get("/billing", headers=h).status_code == 200                          # can still pay
+    titles = [n.title for n in Notification.query.all()]
+    assert any("paused" in t for t in titles) and any("trial has ended" in t for t in titles)
+
+
+def test_tenants_and_gates_keep_working_when_paused(client, world, open_signup, app, auth):
+    from extensions import db
+    from models import Organization
+    org = db.session.get(Organization, world["A"]["org"])
+    org.plan, org.plan_status = "essentials", "suspended"
+    db.session.commit()
+    assert client.get("/properties", headers=auth.adminA).status_code == 402
+    assert client.get("/portal/me", headers=auth.tenantA).status_code == 200
+
+
+class FakeStripe:
+    """Records the calls the plan code makes to Stripe."""
+    def __init__(self):
+        self.calls = []
+
+    def install(self, monkeypatch):
+        import stripe
+        import plans
+        me = self
+        monkeypatch.setattr(plans, "_stripe_key", lambda: "sk_test_x")
+        monkeypatch.setattr(plans, "_price", lambda plan, cycle: f"price_{plan}_{cycle}")
+        monkeypatch.setattr(stripe.Customer, "create", staticmethod(lambda **kw: me.calls.append(("customer", kw)) or {"id": "cus_1"}))
+        monkeypatch.setattr(stripe.checkout.Session, "create", staticmethod(lambda **kw: me.calls.append(("checkout", kw)) or {"url": "https://checkout.stripe.test/s"}))
+        monkeypatch.setattr(stripe.InvoiceItem, "create", staticmethod(lambda **kw: me.calls.append(("item", kw)) or {"id": "ii_1"}))
+
+
+def _event(etype, obj):
+    return {"type": etype, "data": {"object": obj}}
+
+
+def test_card_during_trial_then_setup_fee_on_first_bill(client, world, open_signup, app, monkeypatch):
+    from extensions import db
+    import plans
+    fake = FakeStripe(); fake.install(monkeypatch)
+    r = _signup(client, cycle="yearly")
+    h = {"Authorization": f"Bearer {r.get_json()['access_token']}"}
+    r = client.post("/billing/checkout", headers=h)
+    assert r.status_code == 200 and r.get_json()["url"].startswith("https://checkout.stripe.test")
+    co = [c for n, c in fake.calls if n == "checkout"][0]
+    assert co["mode"] == "subscription" and co["subscription_data"]["trial_end"] > 0
+    assert len(co["line_items"]) == 1                                   # no setup fee today: it waits for the trial's end
+    org = _org(app)
+    assert plans.handle_event(_event("checkout.session.completed", {"object": "checkout.session", "metadata": co["metadata"],
+                                                                     "customer": "cus_1", "subscription": "sub_1", "payment_status": "no_payment_required"}))
+    assert plans.handle_event(_event("customer.subscription.created", {"object": "subscription", "id": "sub_1", "status": "trialing",
+                                                                        "customer": "cus_1", "metadata": co["subscription_data"]["metadata"]}))
+    db.session.refresh(org)
+    assert org.billing_subscription_id == "sub_1" and org.plan_status == "trialing"
+    # the trial's $0 invoice gets no fee; the first real bill gets the yearly setup fee, once
+    plans.handle_event(_event("invoice.created", {"object": "invoice", "id": "in_0", "status": "draft", "billing_reason": "subscription_create",
+                                                   "subscription": "sub_1", "customer": "cus_1"}))
+    plans.handle_event(_event("invoice.created", {"object": "invoice", "id": "in_1", "status": "draft", "billing_reason": "subscription_cycle",
+                                                   "subscription": "sub_1", "customer": "cus_1"}))
+    plans.handle_event(_event("invoice.created", {"object": "invoice", "id": "in_2", "status": "draft", "billing_reason": "subscription_cycle",
+                                                   "subscription": "sub_1", "customer": "cus_1"}))
+    items = [c for n, c in fake.calls if n == "item"]
+    assert len(items) == 1 and items[0]["amount"] == 49500 and items[0]["invoice"] == "in_1"
+    # a failed payment starts the grace period and tells the owner; paying ends it
+    plans.handle_event(_event("invoice.payment_failed", {"object": "invoice", "id": "in_1", "subscription": "sub_1", "customer": "cus_1",
+                                                          "hosted_invoice_url": "https://pay.stripe.test/in_1"}))
+    db.session.refresh(org)
+    assert org.plan_status == "past_due" and org.past_due_since == date.today()
+    plans.handle_event(_event("invoice.paid", {"object": "invoice", "id": "in_1", "subscription": "sub_1", "customer": "cus_1", "amount_paid": 228300}))
+    db.session.refresh(org)
+    assert org.plan_status == "active" and org.past_due_since is None
+
+
+def test_after_trial_checkout_charges_setup_fee_now(client, world, open_signup, app, monkeypatch):
+    from extensions import db
+    fake = FakeStripe(); fake.install(monkeypatch)
+    r = _signup(client)
+    h = {"Authorization": f"Bearer {r.get_json()['access_token']}"}
+    org = _org(app)
+    org.plan_status, org.past_due_since, org.trial_ends = "suspended", date.today() - timedelta(days=31), date.today() - timedelta(days=31)
+    db.session.commit()
+    r = client.post("/billing/pay-now", headers=h)
+    assert r.status_code == 200
+    co = [c for n, c in fake.calls if n == "checkout"][0]
+    assert "trial_end" not in co["subscription_data"] and len(co["line_items"]) == 2
+    assert co["line_items"][1]["price_data"]["unit_amount"] == 99500 and co["metadata"]["setup_fee"] == "1"
+    import plans
+    plans.handle_event(_event("checkout.session.completed", {"object": "checkout.session", "metadata": co["metadata"], "customer": "cus_1",
+                                                             "subscription": "sub_9", "payment_status": "paid"}))
+    db.session.refresh(org)
+    assert org.plan_status == "active" and org.setup_fee_charged and org.suspended_at is None
+
+
+def test_operator_can_make_a_client_free_or_extend_a_trial(client, auth, world, open_signup, app):
+    _signup(client)
+    org = _org(app)
+    r = client.put(f"/clients/{org.id}/plan", json={"trial_ends": (date.today() + timedelta(days=60)).isoformat()}, headers=auth.root)
+    assert r.status_code == 200 and r.get_json()["trial_days_left"] == 60
+    r = client.put(f"/clients/{org.id}/plan", json={"exempt": True}, headers=auth.root)
+    assert r.get_json()["exempt"] is True
+    assert client.put(f"/clients/{org.id}/plan", json={"exempt": True}, headers=auth.ownerA).status_code == 403
+    lst = client.get("/clients", headers=auth.root).get_json()
+    rows = lst if isinstance(lst, list) else lst.get("clients", [])
+    assert all("plan" in c for c in rows)
+
+
+def test_signup_switch_and_prices_from_the_app(client, world, auth):
+    from tests.test_platform_settings import _put as save
+    r = save(client, auth.root, {"SIGNUP_OPEN": "maybe"})
+    assert r.status_code == 400
+    r = save(client, auth.root, {"SIGNUP_OPEN": "Yes", "PLAN1_PRICE": "79"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    info = client.get("/signup/plans").get_json()
+    assert info["open"] is True and info["plans"][0]["price_month"] == 79

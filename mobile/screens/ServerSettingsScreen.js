@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
 import { platformService } from '../api/services';
 import FormModal from '../components/FormModal';
+import { Chips } from '../components/Pickers';
 
 const SOURCE = { app: 'set here', server: 'from server file', default: 'default' };
 
@@ -39,6 +40,8 @@ export default function ServerSettingsScreen({ navigation }) {
     ...sec.fields.map(f => ({
       key: f.key,
       label: f.label + (f.min != null && f.max != null ? ` (${f.min}–${f.max})` : ''),
+      ...(f.kind === 'yesno' ? { type: 'custom', render: (val, set) => (
+        <Chips options={[{ key: 'yes', label: 'Yes' }, { key: 'no', label: 'No' }]} value={val || f.value || f.default} onChange={set} />) } : {}),
       secure: f.kind === 'secret',
       keyboard: f.kind === 'int' || f.kind === 'number' ? 'numeric' : (f.kind === 'emails' ? 'email-address' : 'default'),
       placeholder: f.kind === 'secret' ? (f.set ? `saved ${f.masked} — leave empty to keep` : (f.hint || '')) : (f.hint || (f.default != null ? `default ${f.default}` : '')),
@@ -74,6 +77,9 @@ export default function ServerSettingsScreen({ navigation }) {
                   </View>
                 </View>
               ))}
+              {sec.id === 'plans' ? (
+                <Text style={[s.hint, { marginTop: 10 }]}>Clients pay you on your own Stripe account (the secret key above). In Stripe → Developers → Webhooks, the platform webhook needs these events: checkout.session.completed, customer.subscription.created, customer.subscription.updated, customer.subscription.deleted, invoice.created, invoice.paid, invoice.payment_failed. To let clients update their card, switch on Stripe → Settings → Billing → Customer portal. Clients you added yourself stay free.</Text>
+              ) : null}
               {sec.id === 'bills' ? (
                 <Text style={[s.hint, { marginTop: 10 }]}>Make a mailbox just for bills (e.g. bills@yourcompany.com). The server reads new e-mails every 5 minutes and files each bill under the building it was sent to. Every building's own address is on the Building bills screen → Bills addresses.</Text>
               ) : null}

@@ -330,6 +330,19 @@ class Organization(db.Model):
     fee_free_until = db.Column(db.Date, nullable=True)
     # One bills address for the whole client (the building is then matched by account number)
     bills_token = db.Column(db.String(16), unique=True, nullable=True)
+    # What the client pays the platform (plans.py). plan_status NULL = exempt (free, e.g. clients from before plans
+    # or ones the operator set free): trialing | active | past_due | suspended | canceled.
+    plan = db.Column(db.String(20), nullable=True)                 # essentials | access | complete
+    billing_cycle = db.Column(db.String(10), nullable=True)        # monthly | yearly
+    plan_status = db.Column(db.String(12), nullable=True)
+    trial_ends = db.Column(db.Date, nullable=True)
+    billing_customer_id = db.Column(db.String(64), nullable=True)
+    billing_subscription_id = db.Column(db.String(64), nullable=True, index=True)
+    setup_fee_charged = db.Column(db.Boolean, default=False)
+    past_due_since = db.Column(db.Date, nullable=True)
+    suspended_at = db.Column(db.DateTime, nullable=True)
+    plan_notice = db.Column(db.String(20), nullable=True)          # last billing reminder sent (no repeats)
+    signed_up_at = db.Column(db.DateTime, nullable=True)
 
 
 class LoginAttempt(db.Model):

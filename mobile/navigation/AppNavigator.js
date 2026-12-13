@@ -31,6 +31,9 @@ import TenantHomeScreen      from '../screens/TenantHomeScreen';
 import NotificationsScreen   from '../screens/NotificationsScreen';
 import ServerSettingsScreen  from '../screens/ServerSettingsScreen';
 import BillsScreen           from '../screens/BillsScreen';
+import SignupScreen          from '../screens/SignupScreen';
+import PlanScreen            from '../screens/PlanScreen';
+import ImportScreen          from '../screens/ImportScreen';
 import ResetPasswordScreen   from '../screens/ResetPasswordScreen';
 import BroadcastScreen       from '../screens/BroadcastScreen';
 import LeasesScreen          from '../screens/LeasesScreen';
@@ -105,6 +108,7 @@ export default function AppNavigator() {
         <Stack.Screen name="Splash" component={SplashScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Login"  component={LoginScreen}  options={{ headerShown: false }} />
         <Stack.Screen name="ResetPassword" component={ResetPasswordScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Signup" component={SignupScreen} options={{ headerShown: false }} />
 
         {/* Admin / manager screens */}
         <Stack.Screen name="Dashboard"   component={DashboardScreen}   options={{ headerShown: false }} />
@@ -124,6 +128,8 @@ export default function AppNavigator() {
         <Stack.Screen name="Settings" component={SettingsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="ServerSettings" component={ServerSettingsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Bills" component={BillsScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Plan" component={PlanScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Import" component={ImportScreen} options={{ headerShown: false }} />
         <Stack.Screen name="MyJobs" component={MyJobsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Audit" component={AuditScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Clients" component={ClientsScreen} options={{ headerShown: false }} />

@@ -4,7 +4,7 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
-import { dashboardService, clientService } from '../api/services';
+import { dashboardService, clientService, planService } from '../api/services';
 import { authService } from '../api/AuthService';
 import ThemeToggle from '../components/ThemeToggle';
 import FormModal from '../components/FormModal';
@@ -26,15 +26,22 @@ export default function DashboardScreen({ navigation }) {
   const [role, setRole] = useState(null);
   const [more, setMore] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [plan, setPlan] = useState(null);          // the owner's own EstateCore plan (trial, overdue, paused)
   useEffect(() => { authService.getUser().then(u => setRole(u && u.role)).catch(() => {}); }, []);
+  useEffect(() => {
+    if (role === 'super_admin') planService.get().then(setPlan).catch(() => {});
+  }, [role, reloadKey]);
 
+  const [paused, setPaused] = useState('');
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
       const data = await dashboardService.getMetrics();
       setMetrics(data);
+      setPaused('');
     } catch (err) {
-      if (err.message !== 'SESSION_EXPIRED') {
+      if (/paused because the EstateCore plan/.test(err.message || '')) setPaused(err.message);
+      else if (err.message !== 'SESSION_EXPIRED') {
         Alert.alert('Could not load dashboard', err.message);
       }
     } finally {
@@ -74,6 +81,18 @@ export default function DashboardScreen({ navigation }) {
           contentContainerStyle={styles.scroll}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#4f8ef7" />}
         >
+          {paused ? <Text style={styles.pausedText}>{paused}</Text> : null}
+          {plan && !plan.exempt && (plan.status !== 'active') ? (
+            <TouchableOpacity style={[styles.planBanner, { borderColor: plan.status === 'trialing' ? '#a78bfa' : '#f87171' }]}
+              onPress={() => navigation.navigate('Plan')} activeOpacity={0.85}>
+              <Text style={styles.planBannerText}>
+                {plan.status === 'trialing'
+                  ? `Free trial: ${plan.trial_days_left} day${plan.trial_days_left === 1 ? '' : 's'} left${plan.card_on_file ? '' : ' · Add a card'}`
+                  : plan.status === 'suspended' ? 'Your account is paused · Pay now' : 'A plan payment is overdue · Pay now'}
+              </Text>
+              <Text style={styles.planBannerArrow}>›</Text>
+            </TouchableOpacity>
+          ) : null}
           <Text style={styles.sectionLabel}>Overview</Text>
           <View style={styles.row}>
             <StatCard label="Properties" value={metrics?.total_properties} color="#4f8ef7" />
@@ -137,6 +156,8 @@ export default function DashboardScreen({ navigation }) {
               { label: '⚙️  Settings',      screen: 'Settings',       color: '#1a1f35' },
               { label: '🧾  Activity log',  screen: 'Audit',          color: '#1a1f35' },
             ] : []),
+            ...(role === 'super_admin' && plan && !plan.exempt ? [{ label: '💳  Plan & billing', screen: 'Plan', color: '#1a1f35' }] : []),
+            ...(role === 'super_admin' ? [{ label: '📥  Bring data over', screen: 'Import', color: '#1a1f35' }] : []),
             ...(role === 'platform_admin' ? [{ label: '🖥️  Server settings', screen: 'ServerSettings', color: '#1a1f35' }] : []),
           ].map(({ label, screen, color }) => (
             <TouchableOpacity
@@ -232,6 +253,10 @@ function ClientsBlock({ navigation, reloadKey }) {
 }
 
 const styles = StyleSheet.create({
+  pausedText: { color: '#f87171', fontSize: 14, marginBottom: 12, lineHeight: 20 },
+  planBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderRadius: 12, padding: 14, marginBottom: 14, backgroundColor: '#13161f' },
+  planBannerText: { color: '#e2e8f0', fontWeight: '700', fontSize: 14, flex: 1 },
+  planBannerArrow: { color: '#64748b', fontSize: 20 },
   container: { flex: 1, backgroundColor: '#0f1117' },
   header: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',

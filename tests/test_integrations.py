@@ -211,3 +211,58 @@ def test_providers_listing_and_unverified_note(client, auth, world):
     p = client.get("/integrations/providers", headers=auth.ownerA).get_json()
     assert {"rentmanager", "appfolio", "rest", "csv"} <= set(p)
     assert "partner" in p["appfolio"]["help"].lower()
+
+
+@pytest.fixture()
+def fake_appfolio(monkeypatch):
+    calls = []
+    page2 = "https://acme.appfolio.com/api/v2/reports/next/abc"
+
+    def request(self, method, url, **kw):
+        calls.append((method, url, kw.get("json"), self.auth))
+        if url.endswith("/property_directory.json"):
+            return _Resp({"results": [{"property_id": 10, "property_name": "Elm Court", "property_address": "9 Elm St", "units": 6}],
+                          "next_page_url": page2})
+        if url == page2:
+            return _Resp({"results": [{"property_id": 11, "property_name": "Birch House", "property_address": "1 Birch"}], "next_page_url": None})
+        if url.endswith("/tenant_directory.json"):
+            return _Resp({"results": [{"tenant_id": 501, "tenant": "Omar Diaz", "emails": "omar@example.com, o.diaz@work.example",
+                                       "property_id": 10}], "next_page_url": None})
+        return _Resp({"results": []})
+
+    import requests
+    monkeypatch.setattr(requests.Session, "request", request)
+    return calls
+
+
+def test_appfolio_reports_api_preset(client, auth, world, fake_appfolio):
+    import models as M
+    cfg = {"database": "acme", "client_id": "cid-1", "client_secret": "sec-2"}
+    r = client.post("/integrations/connect", headers=auth.ownerA, json={"provider": "appfolio_reports", "config": cfg})
+    assert r.status_code == 201, r.get_data(as_text=True)
+    cid = r.get_json()["id"]
+    t = client.post(f"/integrations/{cid}/test", headers=auth.ownerA).get_json()
+    assert t["ok"] and t["counts"] == {"properties": 2, "tenants": 1}
+    assert t["would_do"]["entities"]["properties"]["created"] == 2
+    assert M.Property.query.filter_by(name="Elm Court").count() == 0                     # the test writes nothing
+    assert "property_name" in t["check"]["properties"]["fields_found"]
+    assert t["check"]["properties"]["always_empty"] == []
+    first = fake_appfolio[0]
+    assert first[0] == "POST" and first[1] == "https://acme.appfolio.com/api/v2/reports/property_directory.json"
+    assert first[3] == ("cid-1", "sec-2")                                                  # Basic auth with the API keys
+    assert fake_appfolio[1][2] == {}                                                       # next page: no filters
+    client.post(f"/integrations/{cid}/sync", headers=auth.ownerA)
+    assert M.Property.query.filter_by(name="Birch House", org_id=world["A"]["org"]).count() == 1
+    assert M.User.query.filter_by(email="omar@example.com", org_id=world["A"]["org"]).count() == 1
+
+
+def test_field_alternatives_and_bad_subdomain():
+    from integrations.rest_adapter import RestAdapter, _dig
+    row = {"FirstName": "Ana", "LastName": "Ruiz", "Contacts": [{"Email": "ana@example.com"}]}
+    assert _dig(row, "Name|FirstName+LastName") == "Ana Ruiz"
+    assert _dig(row, "Email|Contacts.0.Email") == "ana@example.com"
+    assert _dig(row, "Missing|Contacts.5.Email") is None
+    with pytest.raises(ValueError):
+        RestAdapter("appfolio_reports", {"database": "evil.com/x?", "client_id": "a", "client_secret": "b"})
+    with pytest.raises(ValueError):
+        RestAdapter("rentmanager", {"company": "a.b", "username": "u", "password": "p", "location_id": 1})

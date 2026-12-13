@@ -14,6 +14,7 @@ const ARGS = {
   'maintenanceService.updateStatus': (id) => [id, 'resolved', 'fixed it'],
   'portalService.submitMaintenance': () => [{ title: 'Leak', description: 'Under the sink' }],
   'maintenanceService.create': () => [{ title: 'Leak', description: 'x', property_id: 1 }],
+  'billService.newAddress': (id) => ['building', id],
 };
 const ID = Number(process.env.MOBILE_TEST_ID || 7);
 (async () => {

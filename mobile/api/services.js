@@ -277,6 +277,30 @@ export const platformService = {
 };
 
 // ══════════════════════════════════════════════
+// THE CLIENT'S OWN ESTATECORE PLAN (owner login)
+// ══════════════════════════════════════════════
+export const planService = {
+  get:      ()  => apiClient.get('/billing'),
+  checkout: ()  => apiClient.post('/billing/checkout', {}),     // { url } of Stripe's page to add a card
+  portal:   ()  => apiClient.post('/billing/portal', {}),       // { url } to update the card / see invoices
+  payNow:   ()  => apiClient.post('/billing/pay-now', {}),      // { url } to pay what's overdue
+  change:   (d) => apiClient.post('/billing/plan', d),          // { plan, cycle }
+};
+
+// ══════════════════════════════════════════════
+// BRINGING DATA OVER FROM ANOTHER SYSTEM (owner login)
+// ══════════════════════════════════════════════
+export const importService = {
+  providers:   ()          => apiClient.get('/integrations/providers'),
+  connections: ()          => apiClient.get('/integrations'),
+  connect:     (d)         => apiClient.post('/integrations/connect', d),       // { provider, label, config }
+  test:        (id)        => apiClient.post(`/integrations/${id}/test`, {}),    // writes nothing; shows what an import would do
+  sync:        (id)        => apiClient.post(`/integrations/${id}/sync`, {}),
+  remove:      (id)        => apiClient.delete(`/integrations/${id}`),
+  rentRoll:    (form)      => apiClient.upload('/integrations/import/rent-roll', form),   // file, dry_run
+};
+
+// ══════════════════════════════════════════════
 // BUILDING BILLS (electric, gas, water... the building owes)
 // ══════════════════════════════════════════════
 export const billService = {
@@ -295,6 +319,7 @@ export const billService = {
 };
 
 export const clientService = {
+  setPlan: (id, d)   => apiClient.put(`/clients/${id}/plan`, d),   // operator: { exempt } | { plan, cycle, trial_ends, waive_setup_fee, unpause }
   list:   ()         => apiClient.get('/clients'),
   get:    (id)       => apiClient.get(`/clients/${id}`),
   create: (d)        => apiClient.post('/clients', d),

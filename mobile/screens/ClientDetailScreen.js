@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator, Alert, RefreshControl, Linking } from 'react-native';
 import { clientService, propertyService, tenantService, unitService } from '../api/services';
 import FormModal from '../components/FormModal';
+import { Chips } from '../components/Pickers';
 import BuildingList from '../components/BuildingList';
 import { tenantFields, tenantBody } from '../components/tenantForm';
 import { confirmAction } from '../utils/confirm';
@@ -19,6 +20,7 @@ export default function ClientDetailScreen({ navigation, route }) {
   const [edit, setEdit] = useState(false);
   const [vacant, setVacant] = useState([]);
   const [feeEdit, setFeeEdit] = useState(false);
+  const [planEdit, setPlanEdit] = useState(false);
   const [busy, setBusy] = useState(false);
   const stripeAction = async (fn, after) => {
     setBusy(true);
@@ -99,6 +101,34 @@ export default function ClientDetailScreen({ navigation, route }) {
           );
         })()}
 
+        {(() => {
+          const pl = c.plan || { exempt: true };
+          const words = { trialing: `Free trial until ${pl.trial_ends}`, active: 'Paying', past_due: `Payment overdue (paused on ${pl.pause_on || '—'})`,
+                          suspended: 'Paused: staff logins blocked until paid', canceled: 'Plan ended' };
+          return (
+            <View style={s.card}>
+              <Text style={s.sub}>EstateCore plan</Text>
+              <Text style={[s.name, { color: pl.exempt ? '#94a3b8' : ['suspended', 'past_due', 'canceled'].includes(pl.status) ? '#f87171' : '#34d399' }]}>
+                {pl.exempt ? 'Free (no plan)' : `${pl.plan_name} · $${pl.price}/${pl.cycle === 'yearly' ? 'year' : 'month'} · ${words[pl.status] || pl.status}`}
+              </Text>
+              {!pl.exempt ? <Text style={[s.sub, { marginTop: 6 }]}>{pl.card_on_file ? 'Card on file' : 'No card yet'}{pl.setup_fee_charged ? ' · setup fee done' : ` · setup fee $${pl.setup_fee} due after the trial`}</Text> : null}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                <TouchableOpacity style={s.smallBtn} onPress={() => setPlanEdit(true)}><Text style={s.smallBtnText}>{pl.exempt ? 'Put on a plan' : 'Change plan / trial'}</Text></TouchableOpacity>
+                {!pl.exempt ? (
+                  <TouchableOpacity style={s.smallBtn} disabled={busy} onPress={async () => {
+                    try { await clientService.setPlan(id, { exempt: true }); await load(true); } catch (e) { Alert.alert('Could not change it', e.message); }
+                  }}><Text style={s.smallBtnText}>Make free</Text></TouchableOpacity>
+                ) : null}
+                {pl.status === 'suspended' ? (
+                  <TouchableOpacity style={s.smallBtn} disabled={busy} onPress={async () => {
+                    try { await clientService.setPlan(id, { unpause: true }); await load(true); } catch (e) { Alert.alert('Could not change it', e.message); }
+                  }}><Text style={s.smallBtnText}>Un-pause (new grace period)</Text></TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+          );
+        })()}
+
         <View style={s.actions}>
           <TouchableOpacity style={s.action} onPress={() => navigation.navigate('Broadcast', { clientId: id, clientName: c.name, properties: c.property_list.map(p => ({ id: p.id, name: p.name })) })}>
             <Text style={s.actionText}>📢  Message tenants</Text>
@@ -158,6 +188,25 @@ export default function ClientDetailScreen({ navigation, route }) {
         onClose={() => setFeeEdit(false)}
         onSubmit={async (v) => {
           await clientService.update(id, { platform_fee_percent: (v.fee || '').trim(), fee_free_until: (v.free_until || '').trim() });
+          await load(true);
+        }} />
+
+      <FormModal visible={planEdit} title={`${c.name}: EstateCore plan`} submitLabel="Save"
+        initialValues={{ plan: (c.plan && c.plan.plan) || 'essentials', cycle: (c.plan && c.plan.cycle) || 'monthly',
+                         trial_ends: (c.plan && c.plan.trial_ends) || '', waive: 'no' }}
+        fields={[
+          { key: 'plan', label: 'Plan', type: 'custom', render: (val, set) => (
+            <Chips options={[['essentials', 'Essentials'], ['access', 'Access'], ['complete', 'Complete']].map(([key, label]) => ({ key, label }))} value={val} onChange={set} />) },
+          { key: 'cycle', label: 'Billing', type: 'custom', render: (val, set) => (
+            <Chips options={[['monthly', 'Monthly'], ['yearly', 'Yearly']].map(([key, label]) => ({ key, label }))} value={val} onChange={set} />) },
+          { key: 'trial_ends', label: 'Free trial until (YYYY-MM-DD)', placeholder: 'empty = the usual trial from today' },
+          { key: 'waive', label: 'Skip the setup fee?', type: 'custom', render: (val, set) => (
+            <Chips options={[['no', 'No'], ['yes', 'Yes, skip it']].map(([key, label]) => ({ key, label }))} value={val} onChange={set} />) },
+        ]}
+        onClose={() => setPlanEdit(false)}
+        onSubmit={async (v) => {
+          await clientService.setPlan(id, { plan: v.plan, cycle: v.cycle, ...(v.trial_ends ? { trial_ends: v.trial_ends.trim() } : {}),
+            ...(v.waive === 'yes' ? { waive_setup_fee: true } : {}) });
           await load(true);
         }} />
 

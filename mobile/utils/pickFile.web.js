@@ -1,9 +1,9 @@
-// Browser file chooser (PDF or image). Must be called straight from a tap/click handler.
-export function pickFile() {
+// Browser file chooser (PDF or image by default; pickFile({ csv: true }) for a .csv). Call it straight from a tap/click.
+export function pickFile(opts = {}) {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'application/pdf,image/*';
+    input.accept = opts.csv ? '.csv,text/csv' : 'application/pdf,image/*';
     input.onchange = () => resolve(input.files && input.files[0] ? { file: input.files[0], name: input.files[0].name } : null);
     input.oncancel = () => resolve(null);
     input.click();

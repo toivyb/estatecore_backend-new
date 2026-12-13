@@ -291,6 +291,9 @@ def stripe_webhook():
     event, err = _verified_event("STRIPE_WEBHOOK_SECRET")
     if err:
         return err
+    import plans
+    if plans.handle_event(event):                 # clients paying their EstateCore plan
+        return jsonify({"received": True})
     if event["type"].startswith("checkout.session."):
         current_app.logger.error("Rent-style checkout event on the PLATFORM account (%s): ignored", event["data"]["object"].get("id"))
     return jsonify({"received": True})

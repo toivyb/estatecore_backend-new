@@ -102,6 +102,8 @@ def create_app(config_class=Config):
         view = app.view_functions.get(endpoint)
         if view:
             app.view_functions[endpoint] = limiter.limit("10 per minute")(view)
+    if app.view_functions.get("plans.signup"):                      # new accounts: a few per hour from one address
+        app.view_functions["plans.signup"] = limiter.limit("5 per hour;20 per day")(app.view_functions["plans.signup"])
 
     # ── Health check (no auth — used by Render + load balancers) ──────────────
     @app.route("/health")
@@ -252,6 +254,9 @@ def _register_blueprints(app):
     app.register_blueprint(platform_bp)
     from bills_routes import bills_bp
     app.register_blueprint(bills_bp)
+    from plans import plans_bp, check_request as _plan_check
+    app.register_blueprint(plans_bp)
+    app.before_request(_plan_check)          # paused clients' staff, and features their plan doesn't include
 
     # Server settings saved in the app (Stripe key, token lifetimes, Sentry) take effect without a restart.
     @app.before_request
@@ -317,6 +322,9 @@ def _register_blueprints(app):
         scheduler.add_job(func=lambda: _bills.run_inbox_job(app), trigger="interval", minutes=5, id="bills_inbox",
                           replace_existing=True, max_instances=1, coalesce=True)
         scheduler.add_job(func=lambda: _bills.run_reminder_job(app), trigger="cron", hour=8, minute=10, id="bill_reminders",
+                          replace_existing=True)
+        import plans as _plans
+        scheduler.add_job(func=lambda: _plans.run_daily(app), trigger="cron", hour=7, minute=20, id="plans_daily",
                           replace_existing=True)
         if not scheduler.running:
             scheduler.start()

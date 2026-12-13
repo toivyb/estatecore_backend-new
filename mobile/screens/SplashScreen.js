@@ -18,10 +18,17 @@ export default function SplashScreen({ navigation }) {
         if (token) { if (alive) navigation.replace('ResetPassword', { token }); return; }
       }
       let params;
+      // A link to the sign-up page (e.g. from the website): https://…/signup
+      if (/\/signup\/?$/.test(START.path)) {
+        START.path = '';
+        if (!(await authService.isAuthenticated().catch(() => false))) { if (alive) navigation.replace('Signup'); return; }
+      }
       try {
         if (await authService.isAuthenticated()) {
           const user = await authService.getUser();
           target = !user ? 'Login' : user.role === 'tenant' ? 'TenantHome' : user.role === 'maintenance' ? 'MyJobs' : 'Dashboard';
+          // Back from Stripe after adding a card for the EstateCore plan
+          if (user && user.role === 'super_admin' && /^\/plan\/?$/.test(START.path)) { target = 'Plan'; params = {}; START.path = ''; }
           // Back from Stripe's account setup: show where it stands
           if (user && /^\/connect\/(return|refresh)\/?$/.test(START.path)) {
             const cid = new URLSearchParams(START.search).get('client');

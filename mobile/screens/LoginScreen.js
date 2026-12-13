@@ -13,14 +13,18 @@ export default function LoginScreen({ navigation }) {
   const [password, setPassword] = useState('');
   const [loading, setLoading]   = useState(false);
   const [googleId, setGoogleId] = useState(null);
+  const [signupOpen, setSignupOpen] = useState(false);
 
   const goHome = (user) => navigation.replace(user.role === 'tenant' ? 'TenantHome' : user.role === 'maintenance' ? 'MyJobs' : 'Dashboard');
 
   // "Sign in with Google" (browser app only): shown when a Google client ID is saved in Server settings.
   useEffect(() => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
     let alive = true;
-    authService.authConfig().then(c => { if (alive && c && c.google_client_id) setGoogleId(c.google_client_id); }).catch(() => {});
+    authService.authConfig().then(c => {
+      if (!alive || !c) return;
+      if (c.signup_open) setSignupOpen(true);
+      if (c.google_client_id && Platform.OS === 'web' && typeof document !== 'undefined') setGoogleId(c.google_client_id);
+    }).catch(() => {});
     return () => { alive = false; };
   }, []);
   useEffect(() => {
@@ -146,6 +150,12 @@ export default function LoginScreen({ navigation }) {
       >
         <Text style={{ color: '#4f8ef7', fontSize: 14 }}>Forgot password?</Text>
       </TouchableOpacity>
+
+      {signupOpen ? (
+        <TouchableOpacity onPress={() => navigation.navigate('Signup')} style={{ marginTop: 22, alignItems: 'center' }}>
+          <Text style={{ color: '#94a3b8', fontSize: 14 }}>New to EstateCore? <Text style={{ color: '#4f8ef7', fontWeight: '700' }}>Start a free trial</Text></Text>
+        </TouchableOpacity>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }

@@ -14,7 +14,7 @@ from datetime import datetime
 
 from flask import has_app_context
 
-# key: (section, label, kind, extra) — kind: secret | text | int | number | url | emails | country | tz
+# key: (section, label, kind, extra) — kind: secret | text | int | number | url | emails | country | tz | yesno
 FIELDS = {
     # Payments (Stripe)
     "STRIPE_SECRET_KEY": ("payments", "Stripe secret key", "secret",
@@ -68,13 +68,27 @@ FIELDS = {
                             {"min": 10, "max": 500, "default": 50, "hint": "compared with the last 3 bills, and the same month last year"}),
     "BILLS_REMIND_DAYS": ("bills", "Remind about unpaid bills this many days before they're due", "int",
                           {"min": 0, "max": 30, "default": 5}),
+    # Client plans & self sign-up (billed on YOUR Stripe account)
+    "SIGNUP_OPEN": ("plans", "Let new clients sign up on their own", "yesno",
+                    {"default": "no", "hint": "shows 'Start a free trial' on the login page"}),
+    "PLAN1_PRICE": ("plans", "Essentials plan ($ a month): rent, tenants, leases, maintenance, bills, reports", "number",
+                    {"min": 0, "max": 10000, "default": 99}),
+    "PLAN2_PRICE": ("plans", "Access plan ($ a month): Essentials + gates, plates and door access", "number",
+                    {"min": 0, "max": 10000, "default": 149}),
+    "PLAN3_PRICE": ("plans", "Complete plan ($ a month): Access + cameras and AI insights", "number",
+                    {"min": 0, "max": 10000, "default": 199}),
+    "PLAN_TRIAL_DAYS": ("plans", "Free trial (days)", "int", {"min": 0, "max": 90, "default": 30}),
+    "PLAN_SETUP_FEE": ("plans", "One-time setup fee, due when the trial ends ($)", "number", {"min": 0, "max": 100000, "default": 995}),
+    "PLAN_SETUP_FEE_YEARLY": ("plans", "Setup fee on a yearly plan ($)", "number", {"min": 0, "max": 100000, "default": 495}),
+    "PLAN_GRACE_DAYS": ("plans", "Days a missed payment is allowed before the client's staff logins are paused", "int",
+                        {"min": 0, "max": 90, "default": 30}),
     # Monitoring
     "SENTRY_DSN": ("monitoring", "Sentry error-monitoring DSN", "secret",
                    {"pattern": r"https://[A-Za-z0-9]+@[A-Za-z0-9.\-]+(/[0-9]+)", "hint": "https://…@….ingest.sentry.io/123"}),
 }
 SECTIONS = [("payments", "Payments (Stripe)"), ("site", "Web address"), ("rent", "Rent rules"),
             ("devices", "Gates & cameras"), ("logins", "Sign-in, logins & uploads"), ("bills", "Building bills inbox"),
-            ("monitoring", "Monitoring")]
+            ("plans", "Client plans & sign-up"), ("monitoring", "Monitoring")]
 SERVER_ONLY = ["SECRET_KEY", "JWT_SECRET_KEY", "DATABASE_URL", "INTEGRATION_ENC_KEY", "FLASK_ENV", "FLASK_DEBUG"]
 
 _cache = {"at": 0.0, "data": None}
@@ -145,6 +159,10 @@ def get_float(key, default=None):
         return float(get(key, default))
     except (TypeError, ValueError):
         return float((FIELDS[key][3]).get("default") if default is None else default)
+
+
+def get_yes(key):
+    return str(get(key) or "").strip().lower() in ("yes", "y", "true", "1", "on")
 
 
 def base_url():
@@ -250,6 +268,13 @@ def _check(key, raw):
         if not re.fullmatch(r"[A-Za-z]{2}", v):
             return None, f"{label}: use the 2-letter country code, e.g. US"
         return v.upper(), None
+    if kind == "yesno":
+        low = v.lower()
+        if low in ("yes", "y", "true", "1", "on"):
+            return "yes", None
+        if low in ("no", "n", "false", "0", "off"):
+            return "no", None
+        return None, f"{label}: answer yes or no"
     if kind == "tz":
         try:
             from zoneinfo import ZoneInfo

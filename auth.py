@@ -131,7 +131,8 @@ def verify_google_credential(credential, client_id):
 def auth_config():
     """Public: which sign-in options the login screen should show."""
     import platform_config
-    return jsonify({"google_client_id": platform_config.get("GOOGLE_CLIENT_ID") or None})
+    return jsonify({"google_client_id": platform_config.get("GOOGLE_CLIENT_ID") or None,
+                    "signup_open": platform_config.get_yes("SIGNUP_OPEN")})
 
 
 @auth_bp.route("/auth/google", methods=["POST"])
