@@ -47,3 +47,15 @@ def tenant_rent_summary(tenant_id, today=None):
         if rank[s["status"]] > best:
             best, worst = rank[s["status"]], s["status"]
     return {"rent_status": worst, "overdue_balance": round(owed_now, 2), "days_late": days_late}
+
+
+def confirmed_condition():
+    """SQL condition: money actually received (confirmed payments and refunds), not pending/rejected/disputed claims."""
+    from sqlalchemy import or_
+    from models import PaymentRecord
+    return or_(PaymentRecord.status.is_(None), PaymentRecord.status == "confirmed")
+
+
+def outstanding_total(invoices, today=None):
+    """What tenants still owe on these invoices: balance after confirmed payments, including late fees."""
+    return round(sum(invoice_state(i, today)["balance"] for i in invoices if not i.is_paid), 2)

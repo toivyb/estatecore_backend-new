@@ -71,23 +71,15 @@ def summary():
     paid_invoices     = inv_q.filter_by(is_paid=True).count()
     unpaid_invoices   = total_invoices - paid_invoices
 
-    # Payment totals — scope by joining through tenant org
-    tenant_ids = [t.id for t in ten_q.all()]
-    pay_q = PaymentRecord.query.filter(PaymentRecord.tenant_id.in_(tenant_ids))
-    fee_q = LateFeeCharge.query.filter(LateFeeCharge.tenant_id.in_(tenant_ids))
-
-    total_collected   = db.session.query(
-        db.func.coalesce(db.func.sum(PaymentRecord.amount_paid), 0)
-    ).filter(PaymentRecord.tenant_id.in_(tenant_ids)).scalar()
-    total_outstanding = db.session.query(
-        db.func.coalesce(db.func.sum(RentInvoice.amount_due), 0)
-    ).filter(
-        RentInvoice.tenant_id.in_(tenant_ids),
-        RentInvoice.is_paid == False,  # noqa: E712
-    ).scalar()
-    total_late_fees   = db.session.query(
-        db.func.coalesce(db.func.sum(LateFeeCharge.amount), 0)
-    ).filter(LateFeeCharge.tenant_id.in_(tenant_ids)).scalar()
+    # Money figures are limited to invoices this user may see; "collected" is confirmed money only
+    # (pending claims, rejected and disputed payments are not income) and "outstanding" is the real balance.
+    from rent_status import confirmed_condition, outstanding_total
+    inv_ids = inv_q.with_entities(RentInvoice.id)
+    total_collected = db.session.query(db.func.coalesce(db.func.sum(PaymentRecord.amount_paid), 0)).filter(
+        PaymentRecord.invoice_id.in_(inv_ids), confirmed_condition()).scalar()
+    total_outstanding = outstanding_total(inv_q.filter(RentInvoice.is_paid == False).all())  # noqa: E712
+    total_late_fees = db.session.query(db.func.coalesce(db.func.sum(LateFeeCharge.amount), 0)).filter(
+        LateFeeCharge.invoice_id.in_(inv_ids)).scalar()
 
     return jsonify({
         "total_invoices":    total_invoices,
@@ -159,7 +151,8 @@ def income_csv():
             User.query.filter_by(role="tenant"), User, user
         ).all()
     ]
-    q = PaymentRecord.query.filter(PaymentRecord.tenant_id.in_(tenant_ids))
+    from rent_status import confirmed_condition
+    q = PaymentRecord.query.filter(PaymentRecord.tenant_id.in_(tenant_ids), confirmed_condition())
 
     if month_str:
         try:

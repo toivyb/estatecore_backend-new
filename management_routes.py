@@ -196,13 +196,12 @@ def property_financials(pid):
         except ValueError:
             pass
 
-    paid_ids   = [i.id for i in inv_q.filter_by(is_paid=True).all()]
-    outstanding = sum(i.amount_due for i in inv_q.filter_by(is_paid=False).all())
-
     from models import PaymentRecord
+    from rent_status import confirmed_condition, outstanding_total
+    outstanding = outstanding_total(inv_q.filter_by(is_paid=False).all())          # balance after part-payments, with late fees
     collected = db.session.query(
         db.func.coalesce(db.func.sum(PaymentRecord.amount_paid), 0.0)
-    ).filter(PaymentRecord.invoice_id.in_(paid_ids)).scalar() if paid_ids else 0.0
+    ).filter(PaymentRecord.invoice_id.in_(inv_q.with_entities(RentInvoice.id)), confirmed_condition()).scalar()
 
     return jsonify({
         "property_id": pid,

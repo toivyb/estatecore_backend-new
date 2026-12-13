@@ -84,19 +84,19 @@ def _metrics_for_user(user):
         else:
             inv_q = RentInvoice.query.filter(False)
 
-        rent_outstanding = db.session.query(
-            db.func.coalesce(db.func.sum(RentInvoice.amount_due), 0.0)
-        ).filter(RentInvoice.id.in_(inv_q.filter(RentInvoice.is_paid == False).with_entities(RentInvoice.id))).scalar()
+        from rent_status import confirmed_condition, outstanding_total
+        rent_outstanding = outstanding_total(inv_q.filter(RentInvoice.is_paid == False).all())   # real balance after part-payments
 
         # Rent collected this calendar month
         now = datetime.utcnow()
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        paid_this_month_subq = inv_q.filter(RentInvoice.is_paid == True).with_entities(RentInvoice.id)
+        # Money actually received this month (part-payments included, pending/rejected claims excluded, refunds netted)
         rent_collected = db.session.query(
             db.func.coalesce(db.func.sum(PaymentRecord.amount_paid), 0.0)
         ).filter(
-            PaymentRecord.invoice_id.in_(paid_this_month_subq),
+            PaymentRecord.invoice_id.in_(inv_q.with_entities(RentInvoice.id)),
             PaymentRecord.payment_date >= month_start,
+            confirmed_condition(),
         ).scalar()
 
         # --- Open maintenance ---
