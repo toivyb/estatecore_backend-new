@@ -34,4 +34,4 @@ def run(email, password, role="super_admin"):
 if __name__ == "__main__":
     email = os.environ.get("SEED_ADMIN_EMAIL") or input("Admin email: ").strip()
     pw = os.environ.get("SEED_ADMIN_PASSWORD") or getpass("Password (12+ chars): ")
-    run(email, pw, os.environ.get("SEED_ADMIN_ROLE", "super_admin"))
+    run(email, pw, os.environ.get("SEED_ADMIN_ROLE", "platform_admin"))

@@ -23,7 +23,7 @@ export default function MyJobsScreen({ navigation }) {
     <View style={s.container}>
       <View style={s.header}>
         <Text style={s.title}>My jobs</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle /><TouchableOpacity onPress={logout}><Text style={s.out}>Log out</Text></TouchableOpacity></View>
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle /><TouchableOpacity onPress={() => navigation.navigate('ChangePassword')} style={{ marginRight: 14 }}><Text style={s.out}>Password</Text></TouchableOpacity><TouchableOpacity onPress={logout}><Text style={s.out}>Log out</Text></TouchableOpacity></View>
       </View>
       <View style={s.tabs}>
         <TouchableOpacity onPress={() => setAll(false)}><Text style={[s.tab, !all && s.tabOn]}>Open</Text></TouchableOpacity>

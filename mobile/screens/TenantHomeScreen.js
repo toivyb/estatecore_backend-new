@@ -147,7 +147,7 @@ export default function TenantHomeScreen({ navigation }) {
       <View style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.headerTitle}>My Home</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle /><TouchableOpacity onPress={logout}><Text style={styles.logout}>Log out</Text></TouchableOpacity></View>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle /><TouchableOpacity onPress={() => navigation.navigate('ChangePassword')} style={{ marginRight: 14 }}><Text style={styles.logout}>Password</Text></TouchableOpacity><TouchableOpacity onPress={logout}><Text style={styles.logout}>Log out</Text></TouchableOpacity></View>
         </View>
 
         <ScrollView contentContainerStyle={styles.scroll}>

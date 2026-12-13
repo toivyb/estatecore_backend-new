@@ -141,6 +141,11 @@ def create_app(config_class=Config):
     from uploads import uploads_bp
     app.register_blueprint(uploads_bp)
 
+    if not app.config.get("TESTING"):
+        with app.app_context():
+            from bootstrap_roles import heal_platform_admins
+            heal_platform_admins()
+
     return app
 
 

@@ -54,6 +54,9 @@ export default function DashboardScreen({ navigation }) {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Estate Core</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle />
+        <TouchableOpacity onPress={() => navigation.navigate('ChangePassword')} style={{ marginRight: 14 }}>
+          <Text style={styles.logoutBtn}>Password</Text>
+        </TouchableOpacity>
         <TouchableOpacity onPress={logout}>
           <Text style={styles.logoutBtn}>Log out</Text>
         </TouchableOpacity></View>
