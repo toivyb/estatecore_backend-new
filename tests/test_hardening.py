@@ -1,3 +1,4 @@
+import pytest
 import hashlib
 import hmac
 import io
@@ -182,3 +183,74 @@ def test_dispute_flags_payment_and_alerts_landlord(client, world, monkeypatch):
     send(_connect_event("charge.dispute.created", {"id": "dp_1", "charge": "ch_1", "metadata": {"invoice_id": str(inv)}}))
     assert M.RentInvoice.query.get(inv).is_paid is False
     assert {p.status for p in M.PaymentRecord.query.filter_by(invoice_id=inv, method="stripe")} == {"disputed"}
+
+
+# ── regression: part-paid checkout and 'closed' status ───────────────────────
+def test_part_paid_invoice_checks_out_only_the_remaining_balance(client, auth, world, monkeypatch):
+    import stripe
+    import models as M
+    inv = world["A"]["inv"]
+    _connect(world["A"]["org"], "acct_A")
+    monkeypatch.setattr(stripe, "api_key", "sk_test_x")
+    calls = []
+
+    class S:
+        url, id = "https://co.test/s", "cs_part"
+    monkeypatch.setattr(stripe.checkout.Session, "create", staticmethod(lambda **kw: calls.append(kw) or S()))
+    assert client.post("/payments/record-cash", headers=auth.adminA, json={"invoice_id": inv, "amount_paid": 400}).status_code == 200
+    r = client.post("/payments/create-checkout-session", headers=auth.tenantA, json={"invoice_id": inv})
+    assert r.status_code == 200 and r.get_json()["amount"] == 600.0
+    assert calls[0]["line_items"][0]["price_data"]["unit_amount"] == 60000               # $600, not $1,000
+    # the tenant portal shows the same remaining balance
+    row = next(i for i in client.get("/portal/invoices", headers=auth.tenantA).get_json() if i["id"] == inv)
+    assert row["paid_so_far"] == 400.0 and row["total_due"] == 600.0
+    # webhook for that $600 completes the invoice; a retry does not double-record
+    monkeypatch.setenv("STRIPE_CONNECT_WEBHOOK_SECRET", "whsec_test")
+    body = _connect_event("checkout.session.completed", {"id": "cs_part", "payment_status": "paid", "amount_total": 60000,
+                                                         "currency": "usd", "metadata": {"invoice_id": str(inv)}})
+    for _ in range(2):
+        assert client.post("/payments/connect/webhook", data=body, headers={"Stripe-Signature": _sign(body)}).status_code == 200
+    assert M.RentInvoice.query.get(inv).is_paid is True
+    assert sorted(p.amount_paid for p in M.PaymentRecord.query.filter_by(invoice_id=inv)) == [400.0, 600.0]
+
+
+def test_stale_full_price_webhook_for_part_paid_invoice_is_not_accepted(client, world, auth, monkeypatch):
+    import models as M
+    inv = world["A"]["inv"]
+    _connect(world["A"]["org"], "acct_A")
+    client.post("/payments/record-cash", headers=auth.adminA, json={"invoice_id": inv, "amount_paid": 400})
+    monkeypatch.setenv("STRIPE_CONNECT_WEBHOOK_SECRET", "whsec_test")
+    body = _connect_event("checkout.session.completed", {"id": "cs_old", "payment_status": "paid", "amount_total": 100000,
+                                                         "currency": "usd", "metadata": {"invoice_id": str(inv)}})
+    client.post("/payments/connect/webhook", data=body, headers={"Stripe-Signature": _sign(body)})
+    assert M.PaymentRecord.query.filter_by(invoice_id=inv).count() == 1                  # needs manual review, nothing silently booked
+
+
+def test_fully_covered_invoice_cannot_start_checkout(client, auth, world, monkeypatch):
+    import stripe
+    _connect(world["A"]["org"], "acct_A")
+    monkeypatch.setattr(stripe, "api_key", "sk_test_x")
+    client.post("/payments/record-cash", headers=auth.adminA, json={"invoice_id": world["A"]["inv"], "amount_paid": 1000})
+    r = client.post("/payments/create-checkout-session", headers=auth.tenantA, json={"invoice_id": world["A"]["inv"]})
+    assert r.status_code == 409
+
+
+@pytest.mark.parametrize("sent,stored", [("closed", "Resolved"), ("Closed", "Resolved"), ("done", "Resolved"), ("resolved", "Resolved"),
+                                         ("canceled", "Cancelled"), ("in progress", "In Progress"), ("in_progress", "In Progress"),
+                                         ("In Progress", "In Progress"), ("open", "Pending"), ("Pending", "Pending")])
+def test_every_status_spelling_is_accepted_everywhere(client, auth, world, sent, stored):
+    import models as M
+    rid = world["A"]["req"]
+    r = client.patch(f"/maintenance/{rid}/status", headers=auth.adminA, json={"status": sent})
+    assert r.status_code == 200, (sent, r.get_data(as_text=True))
+    assert M.MaintenanceRequest.query.get(rid).status == stored
+    r2 = client.put(f"/maintenance/{rid}", headers=auth.adminA, json={"status": sent})
+    assert r2.status_code == 200 and M.MaintenanceRequest.query.get(rid).status == stored
+    assert any(i["id"] == rid for i in client.get(f"/maintenance?status={sent}", headers=auth.adminA).get_json())
+
+
+def test_unknown_status_is_still_rejected(client, auth, world):
+    rid = world["A"]["req"]
+    assert client.patch(f"/maintenance/{rid}/status", headers=auth.adminA, json={"status": "banana"}).status_code == 400
+    assert client.put(f"/maintenance/{rid}", headers=auth.adminA, json={"status": "banana"}).status_code == 400
+    assert client.get("/maintenance?status=banana", headers=auth.adminA).status_code == 400

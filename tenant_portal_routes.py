@@ -116,11 +116,14 @@ def invoices():
     for inv in invs:
         fees = LateFeeCharge.query.filter_by(invoice_id=inv.id).all()
         fee_total = sum(f.amount for f in fees)
+        from payments.stripe_routes import confirmed_paid
+        paid_so_far = confirmed_paid(inv)
         result.append({
             "id":          inv.id,
             "amount_due":  inv.amount_due,
+            "paid_so_far": paid_so_far,
             "late_fees":   fee_total,
-            "total_due":   inv.amount_due + fee_total,
+            "total_due":   round(max(inv.amount_due + fee_total - paid_so_far, 0), 2),   # what is still owed
             "due_date":    inv.due_date.isoformat(),
             "is_paid":     inv.is_paid,
             "created_at":  inv.created_at.isoformat(),
@@ -172,7 +175,8 @@ def pay_invoice(invoice_id):
     # Security: include any accrued late fees in the amount owed
     fees = LateFeeCharge.query.filter_by(invoice_id=invoice.id).all()
     fee_total = sum(f.amount for f in fees)
-    total_due = invoice.amount_due + fee_total
+    from payments.stripe_routes import confirmed_paid
+    total_due = round(max(invoice.amount_due + fee_total - confirmed_paid(invoice), 0), 2)   # remaining balance
 
     from integrations_routes import shadow_block
     blocked = shadow_block(tenant.org_id, "Paying through EstateCore")

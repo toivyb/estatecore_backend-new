@@ -101,7 +101,7 @@ export default function TenantHomeScreen({ navigation }) {
             </Text>
             {profile?.balance > 0 && (
               <TouchableOpacity style={styles.newBtn} onPress={payNow}>
-                <Text style={styles.newBtnText}>Pay ${Number(unpaid[0]?.total_due ?? profile.balance).toLocaleString()} by card</Text>
+                <Text style={styles.newBtnText}>Pay balance by card</Text>
               </TouchableOpacity>
             )}
           </View>

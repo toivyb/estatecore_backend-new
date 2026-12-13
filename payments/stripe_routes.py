@@ -24,6 +24,17 @@ payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
 
 
+def confirmed_paid(invoice):
+    """Money actually received on an invoice: confirmed payments net of refunds (refunds are negative rows)."""
+    return round(sum(p.amount_paid or 0 for p in PaymentRecord.query.filter_by(invoice_id=invoice.id).all()
+                     if p.status in (None, "confirmed")), 2)
+
+
+def remaining_due(invoice):
+    """What the tenant still owes on this invoice, never below zero."""
+    return round(max(float(invoice.amount_due) - confirmed_paid(invoice), 0.0), 2)
+
+
 def _admin_org():
     """(user, org) for an org admin, or (None, error-response)."""
     from models import Organization
@@ -140,7 +151,10 @@ def create_checkout_session():
                         "code": "CONNECT_NOT_READY"}), 409
 
     base_url = os.environ.get("BASE_URL", "http://localhost:3000")
-    amount_cents = int(round(float(invoice.amount_due) * 100))
+    owed = remaining_due(invoice)
+    if owed <= 0.004:                       # fully covered by cash/earlier payments but not yet flagged paid
+        return jsonify({"error": "Nothing is owed on this invoice", "code": "ALREADY_COVERED"}), 409
+    amount_cents = int(round(owed * 100))   # charge the REMAINING balance, not the original invoice amount
     fee = _platform_fee_cents(amount_cents)
     pi_data = {"application_fee_amount": fee} if fee else {}
 
@@ -150,7 +164,8 @@ def create_checkout_session():
             line_items=[{
                 "price_data": {
                     "currency": "usd",
-                    "product_data": {"name": f"Rent Invoice #{invoice.id}", "description": f"Due {invoice.due_date}"},
+                    "product_data": {"name": f"Rent Invoice #{invoice.id}",
+                                     "description": f"Due {invoice.due_date}" + (f" (balance after ${confirmed_paid(invoice):.2f} paid)" if confirmed_paid(invoice) > 0 else "")},
                     "unit_amount": amount_cents,
                 },
                 "quantity": 1,
@@ -166,7 +181,7 @@ def create_checkout_session():
         current_app.logger.warning("Checkout creation failed: %s", e)
         return jsonify({"error": "Could not create the payment session"}), 502
 
-    return jsonify({"checkout_url": session.url, "session_id": session.id})
+    return jsonify({"checkout_url": session.url, "session_id": session.id, "amount": owed})
 
 
 # ── Stripe Webhooks ───────────────────────────────────────────────────────────
@@ -316,16 +331,19 @@ def _handle_payment_success(session, account_id):
         return
     if invoice.is_paid:
         return  # idempotent: Stripe retries and sends both completed + async events
+    from models import ExternalRef
+    sid = session.get("id")
+    if sid and ExternalRef.query.filter_by(org_id=org.id, provider="stripe", entity="checkout", external_id=sid).first():
+        return  # this checkout session was already recorded (partial payments leave the invoice unpaid)
 
     amount_total_cents = int(session.get("amount_total") or 0)
-    expected_cents = int(round(float(invoice.amount_due) * 100))
+    expected_cents = int(round(remaining_due(invoice) * 100))   # the balance at the time of payment
     if (session.get("currency") or "usd").lower() != "usd" or amount_total_cents != expected_cents:
         current_app.logger.error(
             f"Stripe amount mismatch on invoice #{invoice.id}: got {amount_total_cents}c, expected {expected_cents}c"
         )
         return  # do not mark paid; needs manual review
 
-    invoice.is_paid = True
     db.session.add(PaymentRecord(
         tenant_id=invoice.tenant_id,
         invoice_id=invoice.id,
@@ -333,8 +351,12 @@ def _handle_payment_success(session, account_id):
         method="stripe",
         status="confirmed",
     ))
+    if sid:
+        db.session.add(ExternalRef(org_id=org.id, provider="stripe", entity="checkout", external_id=sid, local_id=invoice.id))
+    db.session.flush()
+    invoice.is_paid = confirmed_paid(invoice) + 0.005 >= float(invoice.amount_due)
     db.session.commit()
-    current_app.logger.info(f"Invoice #{invoice.id} marked paid via Stripe Connect")
+    current_app.logger.info(f"Invoice #{invoice.id} payment recorded via Stripe Connect (paid={invoice.is_paid})")
 
 
 @payments_bp.route("/invoices", methods=["GET"])

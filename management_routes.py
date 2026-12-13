@@ -29,6 +29,25 @@ from decorators import admin_required, get_current_user, org_scope, ADMIN_ROLES
 # Mobile status slugs -> stored values
 _STATUS_MAP = {"open": "Pending", "in_progress": "In Progress", "resolved": "Resolved", "cancelled": "Cancelled"}
 
+# Everything a client may send for a status, folded to the four stored values.
+_STATUS_ALIASES = {
+    "open": "Pending", "new": "Pending", "pending": "Pending", "reopened": "Pending", "todo": "Pending",
+    "in_progress": "In Progress", "in progress": "In Progress", "inprogress": "In Progress", "started": "In Progress",
+    "assigned": "In Progress", "scheduled": "In Progress", "working": "In Progress",
+    "resolved": "Resolved", "closed": "Resolved", "close": "Resolved", "complete": "Resolved", "completed": "Resolved",
+    "done": "Resolved", "fixed": "Resolved",
+    "cancelled": "Cancelled", "canceled": "Cancelled", "void": "Cancelled",
+}
+STORED_STATUSES = ("Pending", "In Progress", "Resolved", "Cancelled")
+
+
+def _norm_status(value):
+    """Map any accepted spelling/slug to a stored status, or None if it is not recognised."""
+    s = str(value or "").strip()
+    if s in STORED_STATUSES:
+        return s
+    return _STATUS_ALIASES.get(s.lower().replace("-", "_")) or _STATUS_ALIASES.get(s.lower())
+
 mgmt_bp = Blueprint("management", __name__)
 
 
@@ -428,17 +447,12 @@ def list_maintenance():
         q = q.filter(MaintenanceRequest.property_id.in_(prop_ids))
 
     # Optional filters.
-    # Mobile sends lowercase slugs: open → Pending, in_progress → In Progress, resolved → Resolved
-    _STATUS_MAP = {
-        "open":        "Pending",
-        "in_progress": "In Progress",
-        "resolved":    "Resolved",
-        "cancelled":   "Cancelled",
-    }
     status_f = request.args.get("status")
     prop_f   = request.args.get("property_id")
     if status_f and status_f != "all":
-        mapped = _STATUS_MAP.get(status_f.lower(), status_f)
+        mapped = _norm_status(status_f)
+        if not mapped:
+            return jsonify({"error": f"status must be one of {sorted(STORED_STATUSES)} (or open/in_progress/resolved/closed)"}), 400
         q = q.filter(MaintenanceRequest.status == mapped)
     if prop_f:
         q = q.filter(MaintenanceRequest.property_id == int(prop_f))
@@ -485,9 +499,9 @@ def create_maintenance():
     if not tenant:
         return jsonify({"error": "tenant not found"}), 404
 
-    status_raw = _STATUS_MAP.get(str(data.get("status", "open")).lower(), data.get("status", "Pending"))
-    if status_raw not in ("Pending", "In Progress", "Resolved", "Cancelled"):
-        return jsonify({"error": "invalid status"}), 400
+    status_raw = _norm_status(data.get("status", "open"))
+    if not status_raw:
+        return jsonify({"error": f"status must be one of {sorted(STORED_STATUSES)}"}), 400
     req = MaintenanceRequest(
         tenant_id   = tid,
         property_id = prop_id,
@@ -520,13 +534,9 @@ def update_maintenance(rid):
     if "photo_url" in data and not is_internal(data["photo_url"]):
         req.photo_url = data["photo_url"]
     if "status" in data:
-        allowed = {"Pending", "In Progress", "Resolved", "Cancelled"}
-        # Accept both slugs and raw values
-        _STATUS_MAP = {"open": "Pending", "in_progress": "In Progress",
-                       "resolved": "Resolved", "cancelled": "Cancelled"}
-        mapped = _STATUS_MAP.get(data["status"].lower(), data["status"])
-        if mapped not in allowed:
-            return jsonify({"error": f"status must be one of {sorted(allowed)}"}), 400
+        mapped = _norm_status(data["status"])
+        if not mapped:
+            return jsonify({"error": f"status must be one of {sorted(STORED_STATUSES)}"}), 400
         req.status = mapped
 
     db.session.commit()
@@ -542,12 +552,9 @@ def update_maintenance_status(rid):
     """
     req    = _maint_scoped(rid)
     data   = request.get_json() or {}
-    status = str(data.get("status") or "").strip()
-    status = _STATUS_MAP.get(status.lower(), status)     # accept mobile slugs: open / in_progress / resolved
-
-    allowed = {"Pending", "In Progress", "Resolved", "Cancelled"}
-    if status not in allowed:
-        return jsonify({"error": f"status must be one of {sorted(allowed)}"}), 400
+    status = _norm_status(data.get("status"))        # slugs, 'closed', 'done', 'canceled'... all accepted
+    if not status:
+        return jsonify({"error": f"status must be one of {sorted(STORED_STATUSES)}"}), 400
 
     req.status = status
     db.session.commit()
