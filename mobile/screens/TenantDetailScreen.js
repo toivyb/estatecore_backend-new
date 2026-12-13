@@ -5,6 +5,7 @@ import {
   ActivityIndicator, TouchableOpacity, TextInput, Modal,
 } from 'react-native';
 import { tenantService } from '../api/services';
+import { confirmAction } from '../utils/confirm';
 
 export default function TenantDetailScreen({ route, navigation }) {
   const { tenant: initial } = route.params;
@@ -92,6 +93,15 @@ export default function TenantDetailScreen({ route, navigation }) {
             ))
           )}
         </View>
+        <TouchableOpacity
+          style={{ margin: 20, padding: 14, borderRadius: 10, borderWidth: 1, borderColor: '#f87171', alignItems: 'center' }}
+          onPress={() => confirmAction('Delete tenant', `Delete ${tenant.name}? This can't be undone.`, async () => {
+            try { await tenantService.remove(tenant.id); navigation.goBack(); }
+            catch (e) { Alert.alert('Could not delete', e.message); }
+          })}
+        >
+          <Text style={{ color: '#f87171', fontWeight: '700' }}>Delete tenant</Text>
+        </TouchableOpacity>
       </ScrollView>
 
       {/* Record payment modal */}

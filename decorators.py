@@ -49,3 +49,20 @@ def org_scope(query, model, user):
         # Non-super-admin with no org is an anomaly — return nothing
         return query.filter(False)
     return query.filter(model.org_id == user.org_id)
+
+
+def ensure_org(user):
+    """Return the caller's org_id, creating a personal organization on first write.
+
+    The first admin is created without an organization; anything they create must belong to
+    one, otherwise it would be invisible to everyone else. Only staff roles get one.
+    """
+    from extensions import db
+    from models import Organization
+    if user.org_id is None:
+        org = Organization(name=f"{(user.name or user.email or 'My')} organization"[:120])
+        db.session.add(org)
+        db.session.flush()
+        user.org_id = org.id
+        db.session.commit()
+    return user.org_id

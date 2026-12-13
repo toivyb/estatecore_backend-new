@@ -30,7 +30,9 @@ export const propertyService = {
     return apiClient.get(`/properties${q ? '?' + q : ''}`);
   },
   getById:      (id)       => apiClient.get(`/properties/${id}`),
+  create:       (data)     => apiClient.post('/properties', data),
   update:       (id, data) => apiClient.put(`/properties/${id}`, data),
+  remove:       (id)       => apiClient.delete(`/properties/${id}`),
   getFinancials:(id, from, to) => {
     const q = new URLSearchParams({ from, to }).toString();
     return apiClient.get(`/properties/${id}/financials?${q}`);
@@ -49,6 +51,7 @@ export const tenantService = {
   getById:       (id)       => apiClient.get(`/tenants/${id}`),
   create:        (data)     => apiClient.post('/tenants', data),
   update:        (id, data) => apiClient.put(`/tenants/${id}`, data),
+  remove:        (id)       => apiClient.delete(`/tenants/${id}`),
   getPayments:   (id)       => apiClient.get(`/tenants/${id}/payments`),
   // POST /tenants/<id>/payments { amount, method, invoice_id? } -> applied to oldest unpaid invoice by default
   recordPayment: (id, data) => apiClient.post(`/tenants/${id}/payments`, data),

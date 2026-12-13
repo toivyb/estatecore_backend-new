@@ -1,5 +1,6 @@
 // mobile/navigation/AppNavigator.js
 import React from 'react';
+import { Platform } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
@@ -30,6 +31,25 @@ import TenantInsightScreen   from '../screens/TenantInsightScreen';
 
 const Stack = createNativeStackNavigator();
 
+// Browser build: keep the address bar / Back button in step with in-app navigation.
+// Back/Forward use the history entries React Navigation pushes; typing or reloading a URL always
+// starts at Splash, which restores the saved session (screens need params that a URL can't carry).
+const leafName = (state) => {
+  let s = state;
+  while (s && s.routes && s.routes[s.index ?? s.routes.length - 1]) {
+    const r = s.routes[s.index ?? s.routes.length - 1];
+    if (!r.state) return r.name;
+    s = r.state;
+  }
+  return 'Splash';
+};
+const linking = Platform.OS === 'web' ? {
+  enabled: true,
+  prefixes: [],
+  getStateFromPath: () => undefined,
+  getPathFromState: (state) => `/${leafName(state).toLowerCase()}`,
+} : undefined;
+
 const screenOptions = {
   headerStyle: { backgroundColor: '#13161f' },
   headerTintColor: '#e2e8f0',
@@ -40,7 +60,7 @@ const screenOptions = {
 
 export default function AppNavigator() {
   return (
-    <NavigationContainer>
+    <NavigationContainer linking={linking} documentTitle={{ formatter: () => 'EstateCore' }}>
       <Stack.Navigator initialRouteName="Splash" screenOptions={screenOptions}>
 
         {/* Auth flow */}

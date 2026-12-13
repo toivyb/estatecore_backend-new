@@ -4,6 +4,7 @@ import {
   View, Text, StyleSheet, ScrollView, ActivityIndicator, Alert, TouchableOpacity,
 } from 'react-native';
 import { propertyService } from '../api/services';
+import { confirmAction } from '../utils/confirm';
 
 export default function PropertyDetailScreen({ route, navigation }) {
   const { property: initial } = route.params;
@@ -74,6 +75,15 @@ export default function PropertyDetailScreen({ route, navigation }) {
           ))}
         </View>
       )}
+      <TouchableOpacity
+        style={{ margin: 20, padding: 14, borderRadius: 10, borderWidth: 1, borderColor: '#f87171', alignItems: 'center' }}
+        onPress={() => confirmAction('Delete property', `Delete "${property.name}"? This can't be undone.`, async () => {
+          try { await propertyService.remove(property.id); navigation.goBack(); }
+          catch (e) { Alert.alert('Could not delete', e.message); }
+        })}
+      >
+        <Text style={{ color: '#f87171', fontWeight: '700' }}>Delete property</Text>
+      </TouchableOpacity>
     </ScrollView>
   );
 }

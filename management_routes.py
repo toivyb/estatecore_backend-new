@@ -24,7 +24,8 @@ from models import (
     User, Property, Lease, RentInvoice, MaintenanceRequest, Notification,
 )
 from uploads import signed_url, is_internal
-from decorators import admin_required, get_current_user, org_scope, ADMIN_ROLES
+from sqlalchemy.exc import IntegrityError
+from decorators import admin_required, get_current_user, org_scope, ensure_org, ADMIN_ROLES
 
 # Mobile status slugs -> stored values
 _STATUS_MAP = {"open": "Pending", "in_progress": "In Progress", "resolved": "Resolved", "cancelled": "Cancelled"}
@@ -87,7 +88,7 @@ def create_property():
         name    = name,
         address = data.get("address", "").strip() or None,
         units   = int(data.get("units", 1)),
-        org_id  = user.org_id,
+        org_id  = ensure_org(user),
     )
     db.session.add(prop)
     db.session.commit()
@@ -119,9 +120,24 @@ def update_property(pid):
 def delete_property(pid):
     user = get_current_user()
     prop = org_scope(Property.query, Property, user).filter_by(id=pid).first_or_404()
-    db.session.delete(prop)
-    db.session.commit()
+    if _has_history(Property, prop.id):
+        return jsonify({"error": "This property has leases, invoices or requests on record, so it can't be deleted. End its leases instead.",
+                        "code": "HAS_HISTORY"}), 409
+    try:
+        db.session.delete(prop)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"error": "This property is still referenced by other records.", "code": "HAS_HISTORY"}), 409
     return jsonify({"msg": f"Property {pid} deleted"}), 200
+
+
+def _has_history(model, obj_id):
+    """True if leases/invoices/maintenance reference this property or tenant (financial records are never cascaded away)."""
+    from models import Lease, RentInvoice, MaintenanceRequest
+    col = "property_id" if model is Property else "tenant_id"
+    return any(db.session.query(m.id).filter(getattr(m, col) == obj_id).first() is not None
+               for m in (Lease, RentInvoice, MaintenanceRequest))
 
 
 def _property_dict(p):
@@ -287,7 +303,7 @@ def create_tenant():
         email  = email,
         role   = "tenant",
         plate  = data.get("plate", "").strip() or None,
-        org_id = user.org_id,
+        org_id = ensure_org(user),
     )
     tenant.set_password(password)
     db.session.add(tenant)
@@ -334,8 +350,15 @@ def delete_tenant(tid):
         User,
         user,
     ).filter_by(id=tid).first_or_404()
-    db.session.delete(tenant)
-    db.session.commit()
+    if _has_history(User, tenant.id):
+        return jsonify({"error": "This tenant has leases, invoices or requests on record, so they can't be deleted. End their lease instead.",
+                        "code": "HAS_HISTORY"}), 409
+    try:
+        db.session.delete(tenant)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"error": "This tenant is still referenced by other records.", "code": "HAS_HISTORY"}), 409
     return jsonify({"msg": f"Tenant {tid} deleted"}), 200
 
 
@@ -690,7 +713,7 @@ def create_invoice():
         property_id = property_id,
         amount_due  = float(amount_due),
         due_date    = due_date,
-        org_id      = user.org_id,
+        org_id      = ensure_org(user),
     )
     db.session.add(inv)
     db.session.commit()

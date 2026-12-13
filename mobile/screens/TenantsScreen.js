@@ -5,12 +5,14 @@ import {
   TextInput, RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
 import { tenantService } from '../api/services';
+import FormModal from '../components/FormModal';
 
 export default function TenantsScreen({ navigation }) {
   const [tenants, setTenants] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
+  const [adding, setAdding] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -26,6 +28,8 @@ export default function TenantsScreen({ navigation }) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  // refresh when coming back from a detail screen (e.g. after a delete)
+  useEffect(() => navigation.addListener('focus', () => load(true)), [navigation, load]);
 
   const filtered = tenants.filter(t =>
     t.name?.toLowerCase().includes(search.toLowerCase()) ||
@@ -60,8 +64,11 @@ export default function TenantsScreen({ navigation }) {
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
         <Text style={styles.headerTitle}>Tenants</Text>
+        <TouchableOpacity onPress={() => setAdding(true)} style={{ backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>+ Add</Text>
+        </TouchableOpacity>
       </View>
       <View style={styles.searchRow}>
         <TextInput
@@ -85,6 +92,23 @@ export default function TenantsScreen({ navigation }) {
           ListEmptyComponent={<Text style={styles.empty}>No tenants found</Text>}
         />
       )}
+      <FormModal
+        visible={adding}
+        title="Add tenant"
+        submitLabel="Add tenant"
+        fields={[
+          { key: 'name', label: 'Full name', required: true },
+          { key: 'email', label: 'Email', keyboard: 'email-address', required: true },
+          { key: 'password', label: 'Temporary password (12+ characters)', secure: true, required: true },
+          { key: 'plate', label: 'License plate (for the gate)', placeholder: 'optional' },
+        ]}
+        onClose={() => setAdding(false)}
+        onSubmit={async (v) => {
+          if ((v.password || '').length < 12) throw new Error('Password must be at least 12 characters');
+          await tenantService.create({ name: v.name, email: v.email, password: v.password, plate: v.plate || '' });
+          await load(true);
+        }}
+      />
     </View>
   );
 }

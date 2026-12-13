@@ -15,7 +15,7 @@ from flask_jwt_extended import jwt_required
 
 from extensions import db
 from models import Lease, User, Property, Notification
-from decorators import get_current_user, org_scope, ADMIN_ROLES
+from decorators import get_current_user, org_scope, ensure_org, ADMIN_ROLES
 
 lease_bp = Blueprint("leases", __name__)
 
@@ -95,7 +95,7 @@ def create_lease():
         end_date       = date.fromisoformat(data["end_date"]) if data.get("end_date") else None,
         is_active      = True,
         notes          = data.get("notes"),
-        org_id         = user.org_id,
+        org_id         = ensure_org(user),
     )
     db.session.add(lease)
 

@@ -5,6 +5,7 @@ import {
   TextInput, RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
 import { propertyService } from '../api/services';
+import FormModal from '../components/FormModal';
 
 const StatusBadge = ({ status }) => {
   const colors = { occupied: '#34d399', vacant: '#f87171', maintenance: '#f59e0b' };
@@ -20,6 +21,7 @@ export default function PropertiesScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
+  const [adding, setAdding] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -35,6 +37,8 @@ export default function PropertiesScreen({ navigation }) {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  // refresh when coming back from a detail screen (e.g. after a delete)
+  useEffect(() => navigation.addListener('focus', () => load(true)), [navigation, load]);
 
   const filtered = properties.filter(p =>
     p.name?.toLowerCase().includes(search.toLowerCase()) ||
@@ -63,8 +67,11 @@ export default function PropertiesScreen({ navigation }) {
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
         <Text style={styles.headerTitle}>Properties</Text>
+        <TouchableOpacity onPress={() => setAdding(true)} style={{ backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>+ Add</Text>
+        </TouchableOpacity>
       </View>
       <View style={styles.searchRow}>
         <TextInput
@@ -88,6 +95,21 @@ export default function PropertiesScreen({ navigation }) {
           ListEmptyComponent={<Text style={styles.empty}>No properties found</Text>}
         />
       )}
+      <FormModal
+        visible={adding}
+        title="Add property"
+        submitLabel="Add property"
+        fields={[
+          { key: 'name', label: 'Name', placeholder: 'Maple Court', required: true },
+          { key: 'address', label: 'Address', placeholder: '5 Oak St' },
+          { key: 'units', label: 'Number of units', placeholder: '1', keyboard: 'numeric' },
+        ]}
+        onClose={() => setAdding(false)}
+        onSubmit={async (v) => {
+          await propertyService.create({ name: v.name, address: v.address || '', units: parseInt(v.units, 10) || 1 });
+          await load(true);
+        }}
+      />
     </View>
   );
 }
