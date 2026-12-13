@@ -87,6 +87,8 @@ export default function SettingsScreen({ navigation }) {
         <View style={s.card}>
           <Text style={s.status}>{p.platform_key_set ? '✅ Platform Stripe key is set on the server' : '⚠️ Platform Stripe key missing on the server (STRIPE_SECRET_KEY in .env)'}</Text>
           <Text style={s.sub}>Webhook secret: {p.webhook_secret_set ? 'set' : 'missing (STRIPE_WEBHOOK_SECRET in .env)'}. The keys stay on the server for safety.</Text>
+          {!p.connect_webhook_secret_set && <Text style={[s.sub, { color: '#f59e0b' }]}>⚠️ STRIPE_CONNECT_WEBHOOK_SECRET is missing on the server, so payments and autopay results won't be recorded.</Text>}
+          <Text style={s.sub}>In Stripe → Developers → Webhooks (Connect), send these events to /payments/connect/webhook: {(p.connect_webhook_events || []).join(', ')}.</Text>
           <Text style={[s.status, { marginTop: 12 }]}>{ready ? '✅ Your Stripe account is connected for receiving rent' : 'Your account for receiving rent is not connected yet'}</Text>
           <View style={s.btnRow}>
             <TouchableOpacity style={s.btn} disabled={busy} onPress={connect}><Text style={s.btnText}>{ready ? 'Open Stripe setup' : 'Connect Stripe account'}</Text></TouchableOpacity>

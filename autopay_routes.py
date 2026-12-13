@@ -16,6 +16,7 @@ from models import ExternalRef, Notification, Organization, PaymentRecord, RentI
 
 autopay_bp = Blueprint("autopay", __name__, url_prefix="/payments")
 MAX_FAILURES = 3
+NOTICE_DAYS = 3             # tenants are told this many days before the first charge for an invoice
 RETRY_AFTER_DAYS = 3          # after a failed charge, wait this long before trying again
 # Bank (ACH) problems that must STOP all further debits at once (revoked authorisation, closed/invalid account...).
 HARD_STOP_CODES = {"debit_not_authorized", "account_closed", "no_account", "invalid_account_number", "bank_account_restricted",
@@ -206,6 +207,30 @@ def _fail(pm, invoice, org, reason, code=None):
     _notify_org_admins(org, "Autopay failed", f"Autopay failed for tenant #{invoice.tenant_id}, invoice #{invoice.id} ({reason}).")
 
 
+def remaining_due_safe(inv):
+    from payments.stripe_routes import remaining_due
+    return remaining_due(inv)
+
+
+def _notice_title(invoice):
+    return f"Autopay notice (invoice #{invoice.id})"
+
+
+def _notice_served(invoice, owed):
+    """True once the tenant was warned at least NOTICE_DAYS ago. Sends the warning (once) if none exists yet."""
+    n = Notification.query.filter_by(user_id=invoice.tenant_id, type="autopay_notice", title=_notice_title(invoice)).first()
+    if n is None:
+        first_charge = max(invoice.due_date, date.today() + timedelta(days=NOTICE_DAYS))
+        db.session.add(Notification(
+            user_id=invoice.tenant_id, type="autopay_notice", title=_notice_title(invoice), is_read=False, created_at=datetime.utcnow(),
+            body=f"Autopay will charge about ${owed:.2f} to your saved payment method on or after {first_charge.isoformat()} "
+                 f"for rent due {invoice.due_date.isoformat()}. The amount can change if late fees apply. "
+                 "Turn autopay off in the app to stop it."))
+        db.session.commit()
+        return False
+    return datetime.utcnow() - n.created_at >= timedelta(days=NOTICE_DAYS)
+
+
 def charge_invoice(invoice, pm):
     """Charge the remaining balance. Returns 'paid' | 'pending' | 'failed' | 'skipped'."""
     from payments.stripe_routes import _platform_fee_cents, confirmed_paid, remaining_due
@@ -218,6 +243,8 @@ def charge_invoice(invoice, pm):
     if pm.last_failure_at and datetime.utcnow() - pm.last_failure_at < timedelta(days=RETRY_AFTER_DAYS):
         return "skipped"
     owed = remaining_due(invoice)
+    if not _notice_served(invoice, owed):
+        return "skipped"                        # advance notice goes out first; the charge follows NOTICE_DAYS later
     if owed < 1.0 or not org or not org.stripe_charges_enabled or not pm.payment_method_id:
         return "skipped"
     if PaymentRecord.query.filter_by(invoice_id=invoice.id, status="pending").filter(PaymentRecord.method.like("stripe_autopay%")).first():
@@ -268,6 +295,12 @@ def run_autopay(today=None):
     for pm in TenantPaymentMethod.query.filter_by(autopay=True).all():
         if not pm.payment_method_id or (pm.failures or 0) >= MAX_FAILURES:
             continue
+        # warn about invoices coming due, so the first charge is never a surprise
+        for inv in RentInvoice.query.filter(RentInvoice.tenant_id == pm.tenant_id, RentInvoice.is_paid.is_(False),
+                                            RentInvoice.due_date > today,
+                                            RentInvoice.due_date <= today + timedelta(days=NOTICE_DAYS + 4)).all():
+            if pm.autopay_consent_at and remaining_due_safe(inv) >= 1.0:
+                _notice_served(inv, remaining_due_safe(inv))
         for inv in RentInvoice.query.filter(RentInvoice.tenant_id == pm.tenant_id, RentInvoice.is_paid.is_(False),
                                             RentInvoice.due_date <= today).all():
             out[charge_invoice(inv, pm)] += 1

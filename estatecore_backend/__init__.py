@@ -243,6 +243,8 @@ def _register_blueprints(app):
     app.register_blueprint(users_bp)
     from settings_routes import settings_bp
     from autopay_routes import autopay_bp
+    from audit_routes import audit_bp
+    app.register_blueprint(audit_bp)
     app.register_blueprint(autopay_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(staff_bp)

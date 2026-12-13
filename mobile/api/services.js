@@ -268,6 +268,8 @@ export const settingsService = {
   connectOnboard: () => apiClient.post('/payments/connect/onboard', {}),
 };
 
+export const auditService = { list: (action) => apiClient.get(`/audit${action ? `?action=${action}` : ''}`) };
+
 export const myJobsService = {
   list:   (all) => apiClient.get(`/staff/me/jobs${all ? '?status=all' : ''}`),
   setStatus: (id, status) => apiClient.patch(`/staff/me/jobs/${id}`, { status }),

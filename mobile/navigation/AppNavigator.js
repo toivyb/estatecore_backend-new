@@ -16,6 +16,7 @@ import StaffScreen           from '../screens/StaffScreen';
 import UsersScreen           from '../screens/UsersScreen';
 import SettingsScreen        from '../screens/SettingsScreen';
 import MyJobsScreen          from '../screens/MyJobsScreen';
+import AuditScreen           from '../screens/AuditScreen';
 import MaintenanceDetailScreen from '../screens/MaintenanceDetailScreen';
 import GateAccessScreen      from '../screens/GateAccessScreen';
 import GatesScreen           from '../screens/GatesScreen';
@@ -115,6 +116,7 @@ export default function AppNavigator() {
         <Stack.Screen name="Users" component={UsersScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Settings" component={SettingsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="MyJobs" component={MyJobsScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Audit" component={AuditScreen} options={{ headerShown: false }} />
         <Stack.Screen name="MaintenanceDetail"
           component={MaintenanceDetailScreen}
           options={{ title: 'Request', headerShown: true }}

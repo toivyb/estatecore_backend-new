@@ -186,6 +186,10 @@ def test_ach_hard_failure_code_stops_retries(client, world, monkeypatch):
         e = A.stripe.CardError("Authorization revoked", None, "debit_not_authorized")
         raise e
     monkeypatch.setattr(A.stripe.PaymentIntent, "create", staticmethod(boom))
+    A.run_autopay()                                   # first pass only sends the advance notice
+    for n in M.Notification.query.filter_by(type="autopay_notice").all():
+        n.created_at = datetime.utcnow() - timedelta(days=4)
+    db.session.commit()
     assert A.run_autopay()["failed"] == 1
     pm = M.TenantPaymentMethod.query.first()
     assert pm.autopay is False and pm.failures >= A.MAX_FAILURES
@@ -202,3 +206,33 @@ def test_new_method_requires_fresh_consent(client, world, monkeypatch):
     client.post("/payments/methods/sync", headers=t)
     pm = M.TenantPaymentMethod.query.first()
     assert pm.payment_method_id == "pm_NEW" and pm.autopay is False and pm.autopay_consent_at is None
+
+
+def test_autopay_never_charges_without_three_days_notice(client, world, monkeypatch):
+    import models as M
+    _autopay_ready(client, world, monkeypatch)
+    pm = M.TenantPaymentMethod.query.first()
+    pm.autopay, pm.autopay_consent_at, pm.kind = True, datetime.utcnow(), "card"
+    from extensions import db
+    db.session.commit()
+    charges = []
+    monkeypatch.setattr(A.stripe.PaymentIntent, "create", staticmethod(lambda **k: charges.append(k) or {"id": "p", "status": "succeeded"}))
+    out = A.run_autopay()
+    assert charges == [] and out["paid"] == 0
+    note = M.Notification.query.filter_by(type="autopay_notice").first()
+    assert note and "$1000.00" in note.body
+    assert A.run_autopay()["paid"] == 0 and charges == []        # same day: still only the notice
+    note.created_at = datetime.utcnow() - timedelta(days=3, minutes=1)
+    db.session.commit()
+    assert A.run_autopay()["paid"] == 1 and len(charges) == 1
+    assert M.Notification.query.filter_by(type="autopay_notice").count() == 1      # one notice per invoice
+
+
+def test_audit_log_is_owner_only_and_org_scoped(client, world, auth):
+    client.post("/messages/broadcast", json={"title": "a", "body": "b"}, headers=auth.ownerA)
+    client.post("/messages/broadcast", json={"title": "a", "body": "b"}, headers=auth.ownerB)
+    assert client.get("/audit", headers=auth.adminA).status_code == 403
+    mine = client.get("/audit", headers=auth.ownerA).get_json()
+    assert mine and all(e["label"] for e in mine) and len({e["by"] for e in mine}) == 1 and mine[0]["by"] == "Owner A"
+    assert len(client.get("/audit", headers=auth.root).get_json()) >= 2 * len([1])
+    assert all("Owner B" != e["by"] for e in mine)

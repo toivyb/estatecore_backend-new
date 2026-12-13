@@ -8,6 +8,20 @@ from tests.conftest import login
 PW = "Passw0rd!long"
 
 
+def run(age=True):
+    """Run autopay; the first pass only sends the advance notice, so age it the way three days would."""
+    import models as M
+    from extensions import db
+    from datetime import datetime, timedelta
+    out = A.run_autopay()
+    if age:
+        for n in M.Notification.query.filter_by(type="autopay_notice").all():
+            n.created_at = datetime.utcnow() - timedelta(days=4)
+        db.session.commit()
+        out = A.run_autopay()
+    return out
+
+
 def on(client, t):
     return client.put("/payments/autopay", json={"enabled": True, "consent_version": A.CONSENT_VERSION}, headers=t)
 
@@ -50,11 +64,11 @@ def test_save_method_and_autopay_charges_due_invoice(client, world, stripe_ready
     v = client.post("/payments/methods/sync", headers=t).get_json()
     assert v["saved"] and v["last4"] == "4242" and "payment_method" not in str(v)
     assert on(client, t).get_json()["autopay"] is True
-    out = A.run_autopay()
+    out = run()
     assert out["paid"] == 1 and stripe_ready.charges[0]["amount"] == 100000 and stripe_ready.charges[0]["stripe_account"] == "acct_A"
     inv = client.get("/portal/invoices", headers=t).get_json()[0]
     assert inv["status"] == "paid"
-    assert A.run_autopay()["paid"] == 0           # nothing left to charge
+    assert run()["paid"] == 0           # nothing left to charge
 
 
 def test_other_orgs_tenant_never_charged_and_failures_pause(client, world, stripe_ready):
@@ -68,7 +82,7 @@ def test_other_orgs_tenant_never_charged_and_failures_pause(client, world, strip
     from extensions import db
     from datetime import datetime, timedelta
     for _ in range(5):
-        A.run_autopay()
+        run()
         A.run_autopay()                      # a second run the same day does not retry (3-day spacing)
         pm = M.TenantPaymentMethod.query.first()
         pm.last_failure_at = datetime.utcnow() - timedelta(days=4)
@@ -85,9 +99,9 @@ def test_bank_debit_pending_until_webhook_confirms(client, world, stripe_ready):
     t = login(client, world["A"]["tenant_email"])
     client.post("/payments/methods/setup", headers=t); client.post("/payments/methods/sync", headers=t)
     on(client, t)
-    assert A.run_autopay()["pending"] == 1
+    assert run()["pending"] == 1
     assert client.get("/portal/invoices", headers=t).get_json()[0]["status"] != "paid"
-    assert A.run_autopay()["skipped"] == 1        # not charged twice while the debit settles
+    assert run(age=False)["skipped"] == 1        # not charged twice while the debit settles
     assert A.handle_connect_event("payment_intent.succeeded", {"id": "pi_1", "metadata": {"autopay": "1", "invoice_id": "1"}}, "acct_B") is True
     assert client.get("/portal/invoices", headers=t).get_json()[0]["status"] != "paid"   # wrong account: ignored
     assert A.handle_connect_event("payment_intent.succeeded", {"id": "pi_1", "metadata": {"autopay": "1", "invoice_id": "1"}}, "acct_A") is True
@@ -100,4 +114,4 @@ def test_remove_method_turns_autopay_off(client, world, stripe_ready):
     on(client, t)
     v = client.delete("/payments/methods", headers=t).get_json()
     assert v == {"saved": False, "autopay": False}
-    assert A.run_autopay()["paid"] == 0
+    assert run()["paid"] == 0

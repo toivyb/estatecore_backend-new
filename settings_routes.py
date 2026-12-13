@@ -23,7 +23,12 @@ def _view(org_id):
                      "whatsapp_from": s.get("whatsapp_from"), "meta_phone_id": s.get("meta_phone_id"),
                      "has_token": bool(s.get("whatsapp_token")), "configured": whatsapp_configured(org_id)},
         "payments": {"platform_key_set": bool(os.environ.get("STRIPE_SECRET_KEY")),
-                     "webhook_secret_set": bool(os.environ.get("STRIPE_WEBHOOK_SECRET"))},
+                     "webhook_secret_set": bool(os.environ.get("STRIPE_WEBHOOK_SECRET")),
+                     "connect_webhook_secret_set": bool(os.environ.get("STRIPE_CONNECT_WEBHOOK_SECRET")),
+                     "connect_webhook_events": ["checkout.session.completed", "checkout.session.async_payment_succeeded",
+                                                "checkout.session.async_payment_failed", "account.updated", "charge.refunded",
+                                                "charge.dispute.created", "payment_intent.succeeded", "payment_intent.payment_failed",
+                                                "mandate.updated", "payment_method.detached"]},
     }
 
 
