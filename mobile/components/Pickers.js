@@ -20,6 +20,23 @@ export function PropertyPicker({ properties, value, onChange }) {
   );
 }
 
+// Pick one item from any list. items: [{ id, label, sub? }]
+export function ListPicker({ items, value, onChange, empty = 'Nothing to pick yet.' }) {
+  if (!items || items.length === 0) return <Text style={{ color: '#f59e0b', fontSize: 13 }}>{empty}</Text>;
+  return (
+    <View style={s.box}>
+      <ScrollView nestedScrollEnabled>
+        {items.map(i => (
+          <TouchableOpacity key={i.id} onPress={() => onChange(i.id)} style={[s.item, value === i.id && s.itemOn]}>
+            <Text style={s.itemText}>{value === i.id ? '✓ ' : ''}{i.label}</Text>
+            {i.sub ? <Text style={s.sub}>{i.sub}</Text> : null}
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+    </View>
+  );
+}
+
 // Pick one of a few options shown as chips. options: [{ key, label }]
 export function Chips({ options, value, onChange }) {
   return (

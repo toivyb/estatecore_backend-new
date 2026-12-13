@@ -6,6 +6,7 @@ import {
 } from 'react-native';
 import { tenantService } from '../api/services';
 import { confirmAction } from '../utils/confirm';
+import FormModal from '../components/FormModal';
 
 export default function TenantDetailScreen({ route, navigation }) {
   const { tenant: initial } = route.params;
@@ -15,6 +16,7 @@ export default function TenantDetailScreen({ route, navigation }) {
   const [modalVisible, setModalVisible] = useState(false);
   const [amount, setAmount] = useState('');
   const [recording, setRecording] = useState(false);
+  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     navigation.setOptions({ title: initial.name });
@@ -61,7 +63,10 @@ export default function TenantDetailScreen({ route, navigation }) {
     <>
       <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Tenant Info</Text>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>Tenant Info</Text>
+            <TouchableOpacity style={styles.addBtn} onPress={() => setEditing(true)}><Text style={styles.addBtnText}>Edit</Text></TouchableOpacity>
+          </View>
           <Row label="Name" value={tenant.name} />
           <Row label="Email" value={tenant.email} />
           <Row label="Phone" value={tenant.phone} />
@@ -104,6 +109,26 @@ export default function TenantDetailScreen({ route, navigation }) {
           <Text style={{ color: '#f87171', fontWeight: '700' }}>Delete tenant</Text>
         </TouchableOpacity>
       </ScrollView>
+
+      <FormModal
+        visible={editing}
+        title="Edit tenant"
+        initialValues={{ name: tenant.name || '', email: tenant.email || '', plate: tenant.plate || '' }}
+        fields={[
+          { key: 'name', label: 'Name', required: true },
+          { key: 'email', label: 'Email', keyboard: 'email-address', required: true },
+          { key: 'plate', label: 'License plate (opens the gate automatically)', placeholder: 'e.g. ABC1234' },
+          { key: 'password', label: 'New password (leave blank to keep)', secure: true },
+        ]}
+        onClose={() => setEditing(false)}
+        onSubmit={async (v) => {
+          const body = { name: v.name, email: v.email, plate: v.plate || '' };
+          if (v.password) body.password = v.password;
+          await tenantService.update(tenant.id, body);
+          setTenant(await tenantService.getById(tenant.id));
+          navigation.setOptions({ title: v.name });
+        }}
+      />
 
       {/* Record payment modal */}
       <Modal visible={modalVisible} transparent animationType="slide">

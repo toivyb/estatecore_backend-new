@@ -7,7 +7,11 @@ import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   RefreshControl, Alert,
 } from 'react-native';
-import { leaseService } from '../api/services';
+import { leaseService, propertyService, tenantService, unitService, billingService } from '../api/services';
+import FormModal from '../components/FormModal';
+import ChoiceModal from '../components/ChoiceModal';
+import { ListPicker } from '../components/Pickers';
+import { confirmAction } from '../utils/confirm';
 
 const daysUntil = (dateStr) => {
   if (!dateStr) return null;
@@ -53,6 +57,10 @@ export default function LeasesScreen({ navigation }) {
   const [expiring,  setExpiring]  = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [tab,       setTab]       = useState('active');
+  const [sheet,     setSheet]     = useState(null);   // lease whose action menu is open
+  const [edit,      setEdit]      = useState(null);   // lease being edited
+  const [creating,  setCreating]  = useState(false);
+  const [choices,   setChoices]   = useState({ tenants: [], units: [] });
 
   const load = useCallback(async (pull = false) => {
     if (pull) setRefreshing(true);
@@ -71,6 +79,26 @@ export default function LeasesScreen({ navigation }) {
   }, []);
 
   React.useEffect(() => { load(); }, [load]);
+
+  const openCreate = async () => {
+    try {
+      const [t, props] = await Promise.all([tenantService.getAll(), propertyService.getAll()]);
+      const plist = Array.isArray(props) ? props : props.properties || [];
+      const unitLists = await Promise.all(plist.map(p => unitService.list(p.id).catch(() => [])));
+      const units = [];
+      plist.forEach((p, i) => (Array.isArray(unitLists[i]) ? unitLists[i] : unitLists[i].units || [])
+        .filter(u => !u.occupied).forEach(u => units.push({ ...u, property_name: p.name })));
+      setChoices({ tenants: Array.isArray(t) ? t : t.tenants || [], units });
+      setCreating(true);
+    } catch (e) { Alert.alert('Error', e.message); }
+  };
+
+  const billNow = () => confirmAction('Create invoices', 'Create this month\'s rent invoices for every active lease? Leases already billed are skipped.', async () => {
+    try {
+      const r = await billingService.generate();
+      Alert.alert('Invoices', `${r.created} created, ${r.skipped_existing} already existed.`);
+    } catch (e) { Alert.alert('Could not create invoices', e.message); }
+  }, 'Create');
 
   const data = tab === 'expiring' ? expiring : leases;
 
@@ -119,14 +147,75 @@ export default function LeasesScreen({ navigation }) {
         renderItem={({ item }) => (
           <LeaseCard
             item={item}
-            onPress={(l) => navigation.navigate('LeaseDetail', { lease: l })}
+            onPress={(l) => setSheet(l)}
           />
         )}
       />
 
+      <TouchableOpacity style={[styles.fab, { bottom: 80, backgroundColor: '#1e3a5f' }]} onPress={billNow}>
+        <Text style={styles.fabText}>Generate invoices</Text>
+      </TouchableOpacity>
+
+      <ChoiceModal
+        visible={!!sheet}
+        title={sheet ? `${sheet.tenant_name}` : ''}
+        subtitle={sheet ? `${sheet.property || ''}${sheet.unit ? ' · Unit ' + sheet.unit : ''}` : ''}
+        items={[{ key: 'edit', label: 'Edit rent / end date' }, { key: 'end', label: 'End lease (move out)', danger: true }]}
+        onClose={() => setSheet(null)}
+        onPick={(it) => {
+          const l = sheet; setSheet(null);
+          if (it.key === 'edit') setEdit(l);
+          else confirmAction('End lease', `End ${l.tenant_name}'s lease? The unit becomes vacant.`, async () => {
+            try { await leaseService.deactivate(l.id); load(); } catch (e) { Alert.alert('Could not end lease', e.message); }
+          }, 'End lease');
+        }}
+      />
+
+      <FormModal
+        visible={!!edit}
+        title="Edit lease"
+        initialValues={edit ? { monthly_rent: String(edit.monthly_rent ?? ''), end_date: edit.end_date || '' } : {}}
+        fields={[
+          { key: 'monthly_rent', label: 'Rent per month ($)', keyboard: 'numeric', required: true },
+          { key: 'end_date', label: 'End date (blank = month-to-month)', placeholder: 'YYYY-MM-DD' },
+        ]}
+        onClose={() => setEdit(null)}
+        onSubmit={async (v) => {
+          await leaseService.update(edit.id, { monthly_rent: parseFloat(v.monthly_rent), end_date: (v.end_date || '').trim() || null });
+          load();
+        }}
+      />
+
+      <FormModal
+        visible={creating}
+        title="New lease"
+        submitLabel="Create"
+        initialValues={{ start_date: new Date().toISOString().slice(0, 10) }}
+        fields={[
+          { key: 'unit_id', label: 'Vacant unit', required: true, type: 'custom',
+            render: (v, set) => <ListPicker value={v} onChange={set} empty="No vacant units. Add units on the property page."
+              items={choices.units.map(u => ({ id: u.id, label: `${u.property_name} · Unit ${u.unit_number}`, sub: `$${Number(u.monthly_rent).toLocaleString()}/mo` }))} /> },
+          { key: 'tenant_id', label: 'Tenant', required: true, type: 'custom',
+            render: (v, set) => <ListPicker value={v} onChange={set} empty="No tenants yet."
+              items={choices.tenants.map(t => ({ id: t.id, label: t.name, sub: t.unit_number ? `Now in ${t.property_name} · Unit ${t.unit_number} (will move)` : 'Not placed yet' }))} /> },
+          { key: 'start_date', label: 'Start date', placeholder: 'YYYY-MM-DD', required: true },
+          { key: 'end_date', label: 'End date (blank = month-to-month)', placeholder: 'YYYY-MM-DD' },
+          { key: 'monthly_rent', label: 'Rent override (blank = the unit\'s rent)', keyboard: 'numeric' },
+        ]}
+        onClose={() => setCreating(false)}
+        onSubmit={async (v) => {
+          const u = choices.units.find(x => x.id === v.unit_id);
+          const body = { tenant_id: v.tenant_id, property_id: u.property_id, unit_number: u.unit_number, start_date: v.start_date.trim() };
+          if ((v.end_date || '').trim()) body.end_date = v.end_date.trim();
+          if ((v.monthly_rent || '').trim()) body.monthly_rent = parseFloat(v.monthly_rent);
+          await leaseService.create(body);
+          load();
+        }}
+      />
+
       <TouchableOpacity
         style={styles.fab}
-        onPress={() => navigation.navigate('LeaseDetail', { lease: null })}
+        onPress={openCreate}
       >
         <Text style={styles.fabText}>+ New Lease</Text>
       </TouchableOpacity>

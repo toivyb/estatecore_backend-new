@@ -4,7 +4,9 @@ import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
-import { maintenanceService } from '../api/services';
+import { maintenanceService, tenantService } from '../api/services';
+import FormModal from '../components/FormModal';
+import { ListPicker } from '../components/Pickers';
 
 const PRIORITY_COLORS = { high: '#f87171', medium: '#f59e0b', low: '#34d399' };
 const STATUS_COLORS = { open: '#4f8ef7', in_progress: '#f59e0b', resolved: '#34d399', closed: '#475569' };
@@ -14,6 +16,8 @@ export default function MaintenanceScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState('open');
+  const [adding, setAdding] = useState(false);
+  const [tenants, setTenants] = useState([]);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -29,6 +33,14 @@ export default function MaintenanceScreen({ navigation }) {
   }, [filter]);
 
   useEffect(() => { load(); }, [load]);
+
+  const openAdd = async () => {
+    try {
+      const t = await tenantService.getAll();
+      setTenants((Array.isArray(t) ? t : t.tenants || []).filter(x => x.property_id));
+      setAdding(true);
+    } catch (err) { Alert.alert('Error', err.message); }
+  };
 
   const filters = ['open', 'in_progress', 'resolved', 'all'];
 
@@ -61,7 +73,26 @@ export default function MaintenanceScreen({ navigation }) {
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Maintenance</Text>
+        <TouchableOpacity style={styles.addBtn} onPress={openAdd}><Text style={styles.addBtnText}>+ New request</Text></TouchableOpacity>
       </View>
+      <FormModal
+        visible={adding}
+        title="New maintenance request"
+        submitLabel="Create"
+        fields={[
+          { key: 'tenant_id', label: 'Tenant (the unit comes from their lease)', required: true, type: 'custom',
+            render: (v, set) => <ListPicker value={v} onChange={set} empty="No tenants are in a unit yet. Move a tenant into a unit first."
+              items={tenants.map(t => ({ id: t.id, label: t.name, sub: `${t.property_name} · Unit ${t.unit_number || '-'}` }))} /> },
+          { key: 'title', label: 'What needs fixing', required: true, placeholder: 'e.g. Leaking kitchen faucet' },
+          { key: 'description', label: 'Details' },
+        ]}
+        onClose={() => setAdding(false)}
+        onSubmit={async (v) => {
+          const t = tenants.find(x => x.id === v.tenant_id);
+          await maintenanceService.create({ tenant_id: t.id, property_id: t.property_id, title: v.title, description: v.description || '' });
+          setFilter('open'); load(true);
+        }}
+      />
 
       {/* Filter tabs */}
       <View style={styles.filterRow}>
@@ -96,7 +127,10 @@ export default function MaintenanceScreen({ navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0f1117' },
+  addBtn: { backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 },
+  addBtnText: { color: '#fff', fontWeight: '600', fontSize: 13 },
   header: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingHorizontal: 20, paddingTop: 56, paddingBottom: 14,
     backgroundColor: '#13161f', borderBottomWidth: 1, borderBottomColor: '#1e2130',
   },

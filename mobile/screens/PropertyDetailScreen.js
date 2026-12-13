@@ -18,6 +18,7 @@ export default function PropertyDetailScreen({ route, navigation }) {
   const [sheet, setSheet] = useState(null);         // unit whose action menu is open
   const [assignTo, setAssignTo] = useState(null);   // unit being filled
   const [tenantChoices, setTenantChoices] = useState([]);
+  const [editing, setEditing] = useState(false);
 
   const reloadUnits = async () => {
     const [u, p] = await Promise.all([propertyService.getUnits(initial.id), propertyService.getById(initial.id)]);
@@ -58,7 +59,10 @@ export default function PropertyDetailScreen({ route, navigation }) {
     <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
       {/* Info */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Property Info</Text>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Text style={styles.sectionTitle}>Property Info</Text>
+          <TouchableOpacity onPress={() => setEditing(true)}><Text style={{ color: '#4f8ef7', fontWeight: '600' }}>Edit</Text></TouchableOpacity>
+        </View>
         <Row label="Name" value={property.name} />
         <Row label="Address" value={property.address} />
         <Row label="Units" value={property.occupied_units != null ? `${property.occupied_units} of ${property.units} occupied` : property.units} />
@@ -98,6 +102,19 @@ export default function PropertyDetailScreen({ route, navigation }) {
           </TouchableOpacity>
         ))}
       </View>
+
+      <FormModal
+        visible={editing}
+        title="Edit property"
+        initialValues={{ name: property.name || '', address: property.address || '' }}
+        fields={[{ key: 'name', label: 'Name', required: true }, { key: 'address', label: 'Address' }]}
+        onClose={() => setEditing(false)}
+        onSubmit={async (v) => {
+          const p = await propertyService.update(property.id, { name: v.name, address: v.address || '' });
+          setProperty(prev => ({ ...prev, ...p }));
+          navigation.setOptions({ title: p.name || v.name });
+        }}
+      />
 
       <FormModal
         visible={!!unitForm}

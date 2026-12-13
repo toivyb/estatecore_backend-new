@@ -283,6 +283,9 @@ def create_tenant():
     if User.query.filter_by(email=email).first():
         return jsonify({"error": "Email already registered"}), 409
 
+    new_plate = (data.get("plate") or "").strip()
+    if new_plate and _plate_taken(ensure_org(user), new_plate):
+        return jsonify({"error": "Another tenant already has that plate", "code": "PLATE_TAKEN"}), 409
     tenant = User(
         name   = name,
         email  = email,
@@ -323,7 +326,10 @@ def update_tenant(tid):
     if "name" in data:
         tenant.name = data["name"].strip()
     if "plate" in data:
-        tenant.plate = data["plate"].strip() or None
+        new_plate = (data["plate"] or "").strip()
+        if new_plate and _plate_taken(tenant.org_id, new_plate, except_id=tenant.id):
+            return jsonify({"error": "Another tenant already has that plate", "code": "PLATE_TAKEN"}), 409
+        tenant.plate = new_plate or None
     if "email" in data:
         new_email = data["email"].strip().lower()
         conflict = User.query.filter(User.email == new_email, User.id != tid).first()
@@ -357,6 +363,18 @@ def delete_tenant(tid):
         db.session.rollback()
         return jsonify({"error": "This tenant is still referenced by other records.", "code": "HAS_HISTORY"}), 409
     return jsonify({"msg": f"Tenant {tid} deleted"}), 200
+
+
+def _plate_taken(org, plate, except_id=None):
+    """True if another tenant in this org already uses this plate (compared ignoring spaces/dashes/case)."""
+    from access_logic import norm_plate
+    want = norm_plate(plate)
+    if not want:
+        return False
+    q = User.query.filter(User.role == "tenant", User.plate.isnot(None))
+    if org is not None:
+        q = q.filter(User.org_id == org)
+    return any(norm_plate(u.plate) == want and u.id != except_id for u in q.all())
 
 
 def _tenant_dict(t):
