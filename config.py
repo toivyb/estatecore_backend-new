@@ -49,8 +49,11 @@ class Config:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
     # --- CORS ---
+    # Development with no explicit list: allow any origin so a phone/other PC can open the web build.
+    # (Bearer-token API, no cookies. Production still requires an explicit CORS_ORIGINS.)
     CORS_ORIGINS = [o.strip() for o in os.environ.get(
-        "CORS_ORIGINS", "http://localhost:3000,http://localhost:5173,http://localhost:8081,http://localhost:19006"
+        "CORS_ORIGINS",
+        "*" if os.environ.get("FLASK_ENV", "development") == "development" else "",
     ).split(",") if o.strip()]
     if os.environ.get("FLASK_ENV", "development") != "development" and not os.environ.get("CORS_ORIGINS"):
         raise RuntimeError("CORS_ORIGINS must be set in production (comma-separated allowed origins).")

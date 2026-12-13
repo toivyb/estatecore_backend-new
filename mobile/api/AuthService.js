@@ -6,7 +6,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // API base URL comes from the build environment (Expo inlines EXPO_PUBLIC_* at build time):
 //   EXPO_PUBLIC_API_URL=https://api.yourdomain.com npx expo start
 // There is deliberately no default: a missing URL is a loud error, not a request to a made-up host.
-const BASE_URL   = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
+let _base = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
+// Browser build opened from another device: "localhost" would mean that device, so use the host the page came from.
+if (typeof window !== 'undefined' && window.location && window.location.hostname) {
+  const host = window.location.hostname;
+  const isLocalUrl = !_base || /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(_base);
+  if (isLocalUrl && host !== 'localhost' && host !== '127.0.0.1') _base = `${window.location.protocol}//${host}:5000`;
+}
+const BASE_URL   = _base;
 const PROJECT_ID = 'a0657e1e-6e40-471f-a6cb-d5facefda687';
 
 class AuthService {
