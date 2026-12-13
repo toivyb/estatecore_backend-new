@@ -111,8 +111,11 @@ class AuthService {
     });
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || err.msg || 'Login failed');
+      const raw = await res.text().catch(() => '');
+      let err = {};
+      try { err = JSON.parse(raw); } catch { /* not JSON: show what came back */ }
+      const hint = raw && !err.error && !err.msg ? ` — ${raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)}` : '';
+      throw new Error(err.error || err.msg || `Login failed (HTTP ${res.status})${hint}`);
     }
 
     const data = await res.json();
