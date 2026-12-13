@@ -9,9 +9,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 let _base = (process.env.EXPO_PUBLIC_API_URL || '').replace(/\/+$/, '');
 // Browser build opened from another device: "localhost" would mean that device, so use the host the page came from.
 if (typeof window !== 'undefined' && window.location && window.location.hostname) {
-  const host = window.location.hostname;
   const isLocalUrl = !_base || /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(_base);
-  if (isLocalUrl) _base = `${window.location.protocol}//${host}:5000`;   // works for localhost on the PC too, not only other devices
+  // Same address as the page, path /api: the app server forwards it to the backend (see metro.config.js),
+  // so a phone only needs the app port to be reachable.
+  if (isLocalUrl) _base = `${window.location.origin}/api`;
 }
 const BASE_URL   = _base;
 const PROJECT_ID = 'a0657e1e-6e40-471f-a6cb-d5facefda687';
