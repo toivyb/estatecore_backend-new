@@ -981,7 +981,8 @@ def upload_maintenance_photo(rid):
     if not file.filename:
         return jsonify({"error": "Empty filename"}), 400
 
-    from uploads import sniff_image, save_bytes, stored_path, MAX_UPLOAD_BYTES
+    from uploads import sniff_image, save_bytes, stored_path, max_upload_bytes
+    MAX_UPLOAD_BYTES = max_upload_bytes()
     data = file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         return jsonify({"error": f"Photo too large (max {MAX_UPLOAD_BYTES // 1024 // 1024} MB)"}), 413

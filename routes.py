@@ -20,7 +20,7 @@ def _gate_caller():
     import hmac
     from flask_jwt_extended import verify_jwt_in_request
     from decorators import get_current_user, ADMIN_ROLES
-    expected = os.environ.get("GATE_API_KEY", "")
+    expected = __import__("platform_config").get("GATE_API_KEY") or ""
     supplied = request.headers.get("X-Gate-Key", "")
     if supplied.startswith("gk_"):                       # a specific gate's own key: acts for that gate/property only
         from gates_routes import hash_key

@@ -14,7 +14,8 @@ def heal_platform_admins():
     from extensions import db
     from models import User
     try:
-        wanted = {e.strip().lower() for e in os.environ.get("PLATFORM_ADMIN_EMAILS", "").split(",") if e.strip()}
+        import platform_config
+        wanted = {e.strip().lower() for e in (platform_config.get("PLATFORM_ADMIN_EMAILS") or "").split(",") if e.strip()}
         users = User.query.filter(User.role == "super_admin", User.org_id.is_(None)).all()
         if wanted:
             users += User.query.filter(db.func.lower(User.email).in_(wanted), User.role != "platform_admin").all()

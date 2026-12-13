@@ -48,7 +48,8 @@ def _admin_org():
 
 
 def _platform_fee_cents(amount_cents):
-    pct = float(os.environ.get("PLATFORM_FEE_PERCENT", "0") or 0)
+    import platform_config
+    pct = platform_config.get_float("PLATFORM_FEE_PERCENT")
     return int(round(amount_cents * pct / 100)) if pct > 0 else 0
 
 
@@ -63,11 +64,11 @@ def connect_onboard():
     org, err = _admin_org()
     if err:
         return err
-    base_url = os.environ.get("BASE_URL", "http://localhost:3000")
+    base_url = __import__("platform_config").base_url()
     try:
         if not org.stripe_account_id:
             acct = stripe.Account.create(
-                type="express", country=os.environ.get("STRIPE_CONNECT_COUNTRY", "US"),
+                type="express", country=__import__("platform_config").get("STRIPE_CONNECT_COUNTRY", "US"),
                 capabilities={"card_payments": {"requested": True}, "transfers": {"requested": True}},
                 business_type=(request.get_json(silent=True) or {}).get("business_type") or None,
                 metadata={"org_id": str(org.id)},
@@ -150,7 +151,7 @@ def create_checkout_session():
         return jsonify({"error": "Online payments are not enabled for this property manager yet",
                         "code": "CONNECT_NOT_READY"}), 409
 
-    base_url = os.environ.get("BASE_URL", "http://localhost:3000")
+    base_url = __import__("platform_config").base_url()
     owed = remaining_due(invoice)
     if owed <= 0.004:                       # fully covered by cash/earlier payments but not yet flagged paid
         return jsonify({"error": "Nothing is owed on this invoice", "code": "ALREADY_COVERED"}), 409
@@ -197,7 +198,8 @@ def _verified_event(secret_env):
     """Return (event, None) or (None, error-response). Fails closed when the secret is missing."""
     payload = request.get_data()  # raw bytes: signature is computed over the exact body
     sig_header = request.headers.get("Stripe-Signature", "")
-    secret = os.environ.get(secret_env, "")
+    import platform_config
+    secret = platform_config.get(secret_env) or ""
     if not secret:
         current_app.logger.error("%s is not set; rejecting webhook", secret_env)
         return None, (jsonify({"error": "Webhook not configured"}), 503)

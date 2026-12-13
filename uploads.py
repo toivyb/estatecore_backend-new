@@ -15,7 +15,15 @@ uploads_bp = Blueprint("uploads", __name__)
 _PREFIX = "/uploads/"
 
 
-MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "10")) * 1024 * 1024
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "10")) * 1024 * 1024     # start-up value; see max_upload_bytes()
+
+
+def max_upload_bytes():
+    """Largest upload allowed right now (Server settings in the app, else .env, else 10 MB)."""
+    import platform_config as pc
+    if pc.source("MAX_UPLOAD_MB") == "app":
+        return pc.get_int("MAX_UPLOAD_MB") * 1024 * 1024
+    return MAX_UPLOAD_BYTES
 
 _SIGNATURES = ((b"\xff\xd8\xff", ".jpg"), (b"\x89PNG\r\n\x1a\n", ".png"), (b"GIF87a", ".gif"), (b"GIF89a", ".gif"))
 

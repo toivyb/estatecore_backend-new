@@ -136,6 +136,7 @@ export default function DashboardScreen({ navigation }) {
               { label: '⚙️  Settings',      screen: 'Settings',       color: '#1a1f35' },
               { label: '🧾  Activity log',  screen: 'Audit',          color: '#1a1f35' },
             ] : []),
+            ...(role === 'platform_admin' ? [{ label: '🖥️  Server settings', screen: 'ServerSettings', color: '#1a1f35' }] : []),
           ].map(({ label, screen, color }) => (
             <TouchableOpacity
               key={screen}

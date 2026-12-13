@@ -284,6 +284,16 @@ class MaintenanceStaff(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
+class PlatformConfig(db.Model):
+    """Server-wide settings edited from the app by the platform admin (one row, secrets encrypted).
+    Anything not set here falls back to the server's .env."""
+    __tablename__ = "platform_config"
+    id = db.Column(db.Integer, primary_key=True)
+    data_encrypted = db.Column(db.Text, nullable=True)
+    updated_at = db.Column(db.DateTime, nullable=True)
+    updated_by = db.Column(db.Integer, nullable=True)
+
+
 class Organization(db.Model):
     __tablename__ = "organization"
     id = db.Column(db.Integer, primary_key=True)

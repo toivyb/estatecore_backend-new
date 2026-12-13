@@ -248,6 +248,14 @@ def _register_blueprints(app):
     app.register_blueprint(users_bp)
     from clients_routes import clients_bp
     app.register_blueprint(clients_bp)
+    from platform_routes import platform_bp
+    app.register_blueprint(platform_bp)
+
+    # Server settings saved in the app (Stripe key, token lifetimes, Sentry) take effect without a restart.
+    @app.before_request
+    def _apply_platform_settings():
+        import platform_config
+        platform_config.apply_runtime(app)
     from settings_routes import settings_bp
     from autopay_routes import autopay_bp
     from audit_routes import audit_bp
@@ -295,6 +303,8 @@ def _register_blueprints(app):
         def _autopay_job():
             with app.app_context():
                 try:
+                    import platform_config
+                    platform_config.apply_stripe()        # the key may have been changed in the app
                     from autopay_routes import run_autopay
                     app.logger.info("Autopay run: %s", run_autopay())
                 except Exception:

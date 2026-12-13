@@ -72,7 +72,7 @@ def decide(plate, gate=None, admin=None):
         if not lease_q.first():
             return Decision("denied - no active lease", {"access": "denied", "reason": "No active lease"}, 200,
                             who=user.name, org=user.org_id, reason="No active lease")
-        grace = int(os.environ.get("GATE_GRACE_DAYS", "5"))
+        grace = __import__("platform_config").get_int("GATE_GRACE_DAYS")
         cutoff = date.today() - timedelta(days=grace)
         if RentInvoice.query.filter(RentInvoice.tenant_id == user.id, RentInvoice.is_paid.is_(False),
                                     RentInvoice.due_date < cutoff).count():

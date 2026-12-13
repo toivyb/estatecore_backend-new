@@ -31,15 +31,21 @@ VALID_KINDS = {"person", "vehicle", "motion", "intrusion", "package_left", "pack
 ZONE_TYPES = {"general", "package_area", "entrance", "perimeter"}
 OFFLINE_AFTER = timedelta(minutes=10)
 MAX_SNAPSHOT_BYTES = 1_500_000
-TZ = ZoneInfo(os.environ.get("CAMERA_TZ", "America/New_York"))
-AFTER_START = int(os.environ.get("CAMERA_AFTER_HOURS_START", "22"))   # 22:00
-AFTER_END = int(os.environ.get("CAMERA_AFTER_HOURS_END", "6"))        # 06:00
+def _after_hours_settings():
+    """Time zone and after-hours window (Server settings in the app, else .env, else 22:00-06:00 New York)."""
+    import platform_config as pc
+    try:
+        tz = ZoneInfo(pc.get("CAMERA_TZ") or "America/New_York")
+    except Exception:
+        tz = ZoneInfo("America/New_York")
+    return tz, pc.get_int("CAMERA_AFTER_HOURS_START"), pc.get_int("CAMERA_AFTER_HOURS_END")
 
 
 # ── severity rules (deterministic, documented; not ML) ───────────────────────
 def is_after_hours(ts_utc):
-    h = ts_utc.replace(tzinfo=ZoneInfo("UTC")).astimezone(TZ).hour
-    return h >= AFTER_START or h < AFTER_END
+    tz, start, end = _after_hours_settings()
+    h = ts_utc.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz).hour
+    return h >= start or h < end
 
 
 def classify(kind, zone_type, occurred_at):

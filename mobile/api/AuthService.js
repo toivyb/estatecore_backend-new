@@ -155,6 +155,19 @@ class AuthService {
     if (!res.ok) throw new Error('Could not send the reset email. Try again later.');
   }
 
+  // Sets a new password from the link in the reset email (token is in the link)
+  async resetPassword(token, newPassword) {
+    this.assertConfigured();
+    const res = await fetch(`${BASE_URL}/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Project-ID': PROJECT_ID },
+      body: JSON.stringify({ token, new_password: newPassword }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Could not set the new password');
+    return body;
+  }
+
   // ── Get valid token (checks expiry) ─────────────────────────
   async getValidToken() {
     const token = await this.getToken();

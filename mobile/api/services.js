@@ -269,6 +269,13 @@ export const settingsService = {
   connectOnboard: () => apiClient.post('/payments/connect/onboard', {}),
 };
 
+// Server settings (platform admin): what used to live only in the server's .env file
+export const platformService = {
+  get:        ()  => apiClient.get('/platform/settings'),
+  save:       (d) => apiClient.put('/platform/settings', d),     // { values: {KEY: value}, clear: [KEY], password }
+  testStripe: ()  => apiClient.post('/platform/settings/test-stripe', {}),
+};
+
 export const clientService = {
   list:   ()         => apiClient.get('/clients'),
   get:    (id)       => apiClient.get(`/clients/${id}`),

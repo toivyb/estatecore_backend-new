@@ -153,7 +153,7 @@ def forgot_password():
     user = User.query.filter_by(email=email).first() if email else None
     if user:
         token = _reset_serializer().dumps({"uid": user.id, "fp": _pw_fingerprint(user)})
-        base = os.environ.get("APP_URL", os.environ.get("BASE_URL", "http://localhost:3000")).rstrip("/")
+        base = __import__("platform_config").base_url()
         send_mail(user.email, "Reset your EstateCore password",
                   f"Use this link within 1 hour to choose a new password:\n\n{base}/reset-password?token={token}\n\n"
                   "If you did not ask for this, ignore this email.", org_id=user.org_id)

@@ -2,6 +2,8 @@
 import os
 import re
 
+import platform_config
+
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
 
@@ -28,9 +30,10 @@ def _view(org_id):
                      "twilio_content_sid": s.get("twilio_content_sid"),
                      "has_token": bool(s.get("whatsapp_token")), "configured": whatsapp_configured(org_id),
                      "own": bool(s.get("whatsapp_provider"))},
-        "payments": {"platform_key_set": bool(os.environ.get("STRIPE_SECRET_KEY")),
-                     "webhook_secret_set": bool(os.environ.get("STRIPE_WEBHOOK_SECRET")),
-                     "connect_webhook_secret_set": bool(os.environ.get("STRIPE_CONNECT_WEBHOOK_SECRET")),
+        "payments": {"platform_key_set": bool(platform_config.get("STRIPE_SECRET_KEY")),
+                     "webhook_secret_set": bool(platform_config.get("STRIPE_WEBHOOK_SECRET")),
+                     "connect_webhook_secret_set": bool(platform_config.get("STRIPE_CONNECT_WEBHOOK_SECRET")),
+                     "webhook_urls": platform_config.view()["webhooks"],
                      "connect_webhook_events": ["checkout.session.completed", "checkout.session.async_payment_succeeded",
                                                 "checkout.session.async_payment_failed", "account.updated", "charge.refunded",
                                                 "charge.dispute.created", "payment_intent.succeeded", "payment_intent.payment_failed",

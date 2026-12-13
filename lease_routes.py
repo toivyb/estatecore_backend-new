@@ -246,7 +246,8 @@ def activate_lease(lease, user):
 @jwt_required()
 def upload_lease_document(lid):
     """multipart/form-data with `file` (PDF, or a photo/scan of the signed pages). Activates a pending lease."""
-    from uploads import MAX_UPLOAD_BYTES, save_bytes, sniff_document, stored_path
+    from uploads import max_upload_bytes, save_bytes, sniff_document, stored_path
+    MAX_UPLOAD_BYTES = max_upload_bytes()
     user = _check_admin()
     lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
     if lease.status in ("ended", "cancelled"):

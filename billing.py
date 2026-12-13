@@ -20,7 +20,8 @@ LATE_BILL_DAYS = 5          # a bill created after its due date is due this many
 
 
 def due_date_for(month_start):
-    day = max(1, min(int(os.environ.get("RENT_DUE_DAY", "1") or 1), 28))
+    import platform_config
+    day = max(1, min(platform_config.get_int("RENT_DUE_DAY"), 28))
     return date(month_start.year, month_start.month, day)
 
 

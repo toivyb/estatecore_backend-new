@@ -12,15 +12,21 @@ Via scheduler (scheduler.py):
     from late_fees import apply_late_fees
     scheduler.add_job(apply_late_fees, 'cron', hour=1, minute=0)
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from extensions import db
 from sqlalchemy.exc import IntegrityError
 from models import RentInvoice, LateFeeCharge, Notification
 
 
-LATE_FEE_RATE = 0.05   # 5 % of amount_due
-MIN_LATE_FEE  = 25.00  # floor: never charge less than $25
+LATE_FEE_RATE = 0.05   # default 5 % of amount_due (Server settings → Rent rules can change it)
+MIN_LATE_FEE  = 25.00  # default floor: never charge less than $25
+
+
+def _rules():
+    """(rate, minimum $, grace days) from Server settings in the app, else .env, else 5% / $25 / 0 days."""
+    import platform_config as pc
+    return pc.get_float("LATE_FEE_PERCENT") / 100.0, pc.get_float("LATE_FEE_MIN"), pc.get_int("LATE_FEE_GRACE_DAYS")
 
 
 def apply_late_fees(app=None):
@@ -28,11 +34,14 @@ def apply_late_fees(app=None):
 
     def _run():
         today = date.today()
+        rate, minimum, grace = _rules()
+        if rate <= 0 and minimum <= 0:
+            return 0                       # late fees switched off
         overdue = (
             RentInvoice.query
             .filter(
                 RentInvoice.is_paid == False,
-                RentInvoice.due_date < today,
+                RentInvoice.due_date < today - timedelta(days=grace),
             )
             .all()
         )
@@ -53,14 +62,14 @@ def apply_late_fees(app=None):
             if already:
                 continue
 
-            fee = max(round(inv.amount_due * LATE_FEE_RATE, 2), MIN_LATE_FEE)
+            fee = max(round(inv.amount_due * rate, 2), minimum)
 
             charge = LateFeeCharge(
                 invoice_id=inv.id,
                 tenant_id=inv.tenant_id,
                 amount=fee,
                 applied_at=datetime.utcnow(),
-                reason=f"Late fee ({int(LATE_FEE_RATE*100)}%) — due {inv.due_date}",
+                reason=f"Late fee ({rate * 100:g}%) — due {inv.due_date}",
             )
             try:
                 with db.session.begin_nested():     # the unique constraint makes a concurrent duplicate harmless

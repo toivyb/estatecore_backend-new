@@ -79,7 +79,7 @@ def start_setup():
             pm = TenantPaymentMethod(tenant_id=user.id, org_id=org.id, stripe_customer_id=cust["id"], autopay=False, failures=0)
             db.session.add(pm)
             db.session.commit()
-        base = os.environ.get("BASE_URL", "http://localhost:3000")
+        base = __import__("platform_config").base_url()
         sess = stripe.checkout.Session.create(
             mode="setup", customer=pm.stripe_customer_id, payment_method_types=["card", "us_bank_account"],
             success_url=f"{base}/payment/saved?session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{base}/payment/cancelled",
