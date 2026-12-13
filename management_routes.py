@@ -488,7 +488,7 @@ def list_maintenance():
     q      = MaintenanceRequest.query
 
     # Scope to org via property.  Non-super-admin with no org_id sees nothing.
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         if not user.org_id:
             return jsonify([])
         from decorators import visible_property_ids
@@ -637,7 +637,7 @@ def _maint_scoped(rid):
     """Return MaintenanceRequest owned by caller's org, or 404."""
     user = get_current_user()
     req  = MaintenanceRequest.query.get_or_404(rid)
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         if not user.org_id:
             abort(404)  # unassigned admin cannot access any maintenance request
         prop = Property.query.get(req.property_id)
@@ -754,7 +754,7 @@ def create_invoice():
 
     # Verify tenant belongs to same org
     tenant = User.query.get(tenant_id)
-    if not tenant or (user.role != "super_admin" and tenant.org_id != user.org_id):
+    if not tenant or (user.role != "platform_admin" and tenant.org_id != user.org_id):
         return jsonify({"error": "Tenant not found in your organisation"}), 404
 
     prop = org_scope(Property.query, Property, user).filter_by(id=property_id).first()
@@ -821,7 +821,7 @@ def list_pending_payments():
     user = get_current_user()
 
     q = PaymentRecord.query.filter_by(status="pending")
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         if not user.org_id:
             return jsonify([])
         # Scope via invoice → property → org
@@ -859,7 +859,7 @@ def confirm_payment(pid):
         return jsonify({"error": f"Payment is already '{pay.status}'"}), 400
 
     # Check org scope via invoice
-    if user.role != "super_admin" and user.org_id:
+    if user.role != "platform_admin" and user.org_id:
         inv_check = org_scope(RentInvoice.query, RentInvoice, user).filter_by(id=pay.invoice_id).first()
         if not inv_check:
             abort(404)
@@ -929,7 +929,7 @@ def upload_maintenance_photo(rid):
 
     # Org scope via property
     user = get_current_user()
-    if user.role != "super_admin" and user.org_id:
+    if user.role != "platform_admin" and user.org_id:
         from models import Property as _Prop
         prop = _Prop.query.filter_by(id=req.property_id, org_id=user.org_id).first()
         if not prop:

@@ -29,8 +29,9 @@ MAX_CSV_BYTES = 5 * 1024 * 1024
 
 def _admin_org():
     user = get_current_user()
-    if not user or user.role not in ADMIN_ROLES:
-        return None, (jsonify({"error": "Admin access required"}), 403)
+    # Integrations change org-wide data and billing, so only the organisation owner (or platform admin) may use them.
+    if not user or user.role not in ("super_admin", "platform_admin"):
+        return None, (jsonify({"error": "Only the account owner can manage integrations", "code": "OWNER_ONLY"}), 403)
     org = Organization.query.get(user.org_id) if user.org_id else None
     if not org:
         return None, (jsonify({"error": "Your account is not attached to an organization"}), 400)
@@ -249,6 +250,8 @@ def set_mode():
     mode = (request.get_json(silent=True) or {}).get("mode")
     if mode not in ("shadow", "primary"):
         return jsonify({"error": "mode must be 'shadow' or 'primary'"}), 400
+    from audit import audit
+    audit(get_current_user(), "org.mode_change", "organization", org.id, org_id=org.id, old=org.operating_mode or "primary", new=mode)
     org.operating_mode = mode
     db.session.commit()
     return jsonify({"mode": mode})

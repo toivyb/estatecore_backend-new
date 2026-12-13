@@ -94,7 +94,7 @@ def _camera_for(conn, external_id, name=None):
 
 def _notify_admins(org_id, title, body):
     q = User.query.filter(User.role.in_(ADMIN_ROLES))
-    q = q.filter(User.org_id == org_id) if org_id else q.filter(User.role == "super_admin")
+    q = q.filter(User.org_id == org_id) if org_id else q.filter(User.role == "platform_admin")
     for u in q.all():
         db.session.add(Notification(user_id=u.id, title=title, body=body, type="camera",
                                     is_read=False, created_at=datetime.utcnow()))

@@ -42,7 +42,15 @@ def create_app(config_class=Config):
     def _scope_check(_header, payload):
         """Report-download tokens work only for the one /reports/* path they were minted for."""
         from flask import request
+        from models import User
+        user = User.query.get(int(payload["sub"])) if str(payload.get("sub", "")).isdigit() else None
+        # a deactivated login, a changed password/role, or a token from before that change is rejected outright
         scoped = payload.get("scope") == "report"
+        if not user or user.is_active is False:
+            return False
+        if not scoped and (int(payload.get("tv", 0)) != (user.token_version or 0)
+                           or (payload.get("role") is not None and payload["role"] != user.role)):
+            return False
         if scoped:
             return request.path == payload.get("path")
         return "dl" not in request.args or request.method == "POST"   # ?dl= must carry a scoped token

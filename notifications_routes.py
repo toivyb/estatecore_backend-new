@@ -74,7 +74,7 @@ def delete_notification(nid):
 
 # ─────────────────────────── BROADCAST MESSAGES ─────────────────────────────
 
-ADMIN_ROLES = {"super_admin", "property_manager", "property_admin"}
+ADMIN_ROLES = {"platform_admin", "super_admin", "property_manager", "property_admin"}
 
 def _require_admin():
     uid = int(get_jwt_identity())
@@ -106,19 +106,23 @@ def broadcast():
     if not title or not body:
         return jsonify({"error": "title and body required"}), 400
 
-    # Resolve recipients
-    q = User.query.filter_by(role="tenant")
+    # Recipients are limited to tenants this sender may see: their organisation and, for a manager limited to
+    # certain properties, only tenants living in those properties.
+    from decorators import org_scope, visible_property_ids
+    from models import Lease
+    q = org_scope(User.query.filter_by(role="tenant"), User, sender)
     if prop_id:
-        # Only tenants linked to that property via RentInvoice
-        from models import RentInvoice
-        tenant_ids = (
-            db.session.query(RentInvoice.tenant_id)
-            .filter_by(property_id=prop_id)
-            .distinct()
-            .all()
-        )
-        tenant_ids = [t[0] for t in tenant_ids]
-        q = q.filter(User.id.in_(tenant_ids))
+        try:
+            prop_id = int(prop_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "property_id must be a number"}), 400
+        if sender.role != "platform_admin" and prop_id not in visible_property_ids(sender):
+            return jsonify({"error": "Property not found"}), 404
+        in_prop = db.session.query(Lease.tenant_id).filter(Lease.property_id == prop_id,
+                                                           Lease.status.in_(["active", "pending_signature"]))
+        q = q.filter(User.id.in_(in_prop))
+    elif sender.role in ("property_manager", "property_admin") and getattr(sender, "all_properties", True) is False:
+        pass            # org_scope already limited a restricted manager to their properties' tenants
 
     tenants = q.all()
 
@@ -146,6 +150,8 @@ def broadcast():
         sent_at=now,
     )
     db.session.add(bm)
+    from audit import audit
+    audit(sender, "broadcast.send", "broadcast", None, recipients=len(tenants), property_id=prop_id)
     db.session.commit()
 
     return jsonify({
@@ -157,8 +163,16 @@ def broadcast():
 @notif_bp.route("/messages", methods=["GET"])
 @jwt_required()
 def list_broadcasts():
-    _require_admin()
-    msgs = BroadcastMessage.query.order_by(BroadcastMessage.sent_at.desc()).limit(50).all()
+    me = _require_admin()
+    q = BroadcastMessage.query
+    if me.role != "platform_admin":
+        same_org = db.session.query(User.id).filter(User.org_id == me.org_id) if me.org_id else None
+        if same_org is None:
+            return jsonify([])
+        q = q.filter(BroadcastMessage.sender_id.in_(same_org))
+        if getattr(me, "all_properties", True) is False and me.role != "super_admin":
+            q = q.filter(BroadcastMessage.sender_id == me.id)       # a limited manager sees only their own messages
+    msgs = q.order_by(BroadcastMessage.sent_at.desc()).limit(50).all()
     return jsonify([{
         "id": m.id,
         "title": m.title,

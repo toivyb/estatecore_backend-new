@@ -66,9 +66,13 @@ def world(app):
                     admin_email=admin.email, tenant_email=tenant.email)
 
     a, b = make_org("A"), make_org("B")
-    sa = M.User(name="Root", email="root@test.com", role="super_admin")
+    sa = M.User(name="Root", email="root@test.com", role="platform_admin")      # the platform operator
     sa.set_password("Passw0rd!long")
     db.session.add(sa)
+    for tag, d in (("A", a), ("B", b)):                                       # each customer's own account owner
+        o = M.User(name=f"Owner {tag}", email=f"owner{tag}@test.com", role="super_admin", org_id=d["org"])
+        o.set_password("Passw0rd!long")
+        db.session.add(o)
     db.session.commit()
     return {"A": a, "B": b}
 
@@ -84,6 +88,8 @@ def auth(client, world):
     class Auth:
         adminA = login(client, "adminA@test.com")
         adminB = login(client, "adminB@test.com")
+        ownerA = login(client, "ownerA@test.com")
+        ownerB = login(client, "ownerB@test.com")
         tenantA = login(client, "tenantA@test.com")
         root = login(client, "root@test.com")
     return Auth

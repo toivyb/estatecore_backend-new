@@ -34,7 +34,7 @@ def _scope(q, model, gate, admin):
     global hardware key see everything, as before)."""
     if gate is not None:
         return q.filter(model.property_id == gate.property_id) if hasattr(model, "property_id") else q
-    if admin is not None and admin.role != "super_admin":
+    if admin is not None and admin.role != "platform_admin":
         return q.filter(model.org_id == admin.org_id)
     return q
 
@@ -58,7 +58,7 @@ def decide(plate, gate=None, admin=None):
     q = User.query.filter(User.role == "tenant")
     if gate is not None:
         q = q.filter(User.org_id == gate.org_id)
-    elif admin is not None and admin.role != "super_admin":
+    elif admin is not None and admin.role != "platform_admin":
         q = q.filter(User.org_id == admin.org_id)
     matches = [u for u in q.all() if norm_plate(u.plate) == plate]
     if len(matches) > 1:

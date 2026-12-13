@@ -278,5 +278,6 @@ export const payMethodService = {
   setup:   ()  => apiClient.post('/payments/methods/setup', {}),
   sync:    ()  => apiClient.post('/payments/methods/sync', {}),
   remove:  ()  => apiClient.delete('/payments/methods'),
-  autopay: (enabled) => apiClient.put('/payments/autopay', { enabled }),
+  autopay: (enabled, consent_version) => apiClient.put('/payments/autopay', { enabled, consent_version }),
+  consent: () => apiClient.get('/payments/autopay/consent'),
 };

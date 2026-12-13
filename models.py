@@ -20,6 +20,8 @@ class User(db.Model):
     # Managers/admins: True = every property in the organisation; False = only rows in UserProperty.
     all_properties = db.Column(db.Boolean, default=True, server_default=db.true())
     phone = db.Column(db.String(40), nullable=True)
+    # Bumped when the password changes, the role changes or the login is deactivated: every token minted before is rejected.
+    token_version = db.Column(db.Integer, default=0, server_default="0", nullable=False)
 
     def set_password(self, password: str) -> None:
         self.password_hash = generate_password_hash(password)
@@ -223,8 +225,27 @@ class TenantPaymentMethod(db.Model):
     brand = db.Column(db.String(30))
     last4 = db.Column(db.String(8))
     autopay = db.Column(db.Boolean, default=False)
+    autopay_consent_at = db.Column(db.DateTime)       # when the tenant authorised recurring charges
+    autopay_consent_text = db.Column(db.Text)         # the exact wording they agreed to
+    autopay_consent_ip = db.Column(db.String(64))
+    last_failure_at = db.Column(db.DateTime)
+    last_failure_code = db.Column(db.String(80))
     failures = db.Column(db.Integer, default=0)   # autopay stops after 3 failed attempts until the method is replaced
     updated_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class AuditEvent(db.Model):
+    """Append-only record of sensitive actions (who, what, when, from where)."""
+    __tablename__ = "audit_event"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, index=True)
+    user_id = db.Column(db.Integer, index=True)
+    action = db.Column(db.String(60), nullable=False, index=True)
+    entity = db.Column(db.String(40))
+    entity_id = db.Column(db.Integer)
+    detail = db.Column(db.Text)
+    ip = db.Column(db.String(64))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
 
 
 class UserProperty(db.Model):
@@ -409,6 +430,7 @@ class Lease(db.Model):
     signed_doc_path = db.Column(db.String(512), nullable=True)      # /uploads/leases/... (private, signed URLs only)
     signed_at       = db.Column(db.DateTime, nullable=True)
     signed_by       = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)   # who uploaded it
+    signed_doc_sha256 = db.Column(db.String(64), nullable=True)   # fingerprint of the stored document (tamper evidence)
     # Multi-tenancy: denormalised from property for fast scoped queries
     org_id          = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at      = db.Column(db.DateTime, default=datetime.utcnow)

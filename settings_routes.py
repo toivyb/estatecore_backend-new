@@ -29,14 +29,14 @@ def _view(org_id):
 
 @settings_bp.route("/settings", methods=["GET"])
 @jwt_required()
-@require_roles("super_admin")
+@require_roles("super_admin", "platform_admin")
 def get_all():
     return jsonify(_view(ensure_org(get_current_user())))
 
 
 @settings_bp.route("/settings/email", methods=["PUT"])
 @jwt_required()
-@require_roles("super_admin")
+@require_roles("super_admin", "platform_admin")
 def put_email():
     org = ensure_org(get_current_user())
     d = request.get_json() or {}
@@ -57,7 +57,7 @@ def put_email():
 
 @settings_bp.route("/settings/email/test", methods=["POST"])
 @jwt_required()
-@require_roles("super_admin")
+@require_roles("super_admin", "platform_admin")
 def test_email():
     user = get_current_user()
     org = ensure_org(user)
@@ -68,7 +68,7 @@ def test_email():
 
 @settings_bp.route("/settings/whatsapp", methods=["PUT"])
 @jwt_required()
-@require_roles("super_admin")
+@require_roles("super_admin", "platform_admin")
 def put_whatsapp():
     org = ensure_org(get_current_user())
     d = request.get_json() or {}
@@ -86,7 +86,7 @@ def put_whatsapp():
 
 @settings_bp.route("/settings/whatsapp/test", methods=["POST"])
 @jwt_required()
-@require_roles("super_admin")
+@require_roles("super_admin", "platform_admin")
 def test_whatsapp():
     org = ensure_org(get_current_user())
     to = ((request.get_json() or {}).get("to") or "").strip()

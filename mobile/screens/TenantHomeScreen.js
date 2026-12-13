@@ -32,7 +32,14 @@ export default function TenantHomeScreen({ navigation }) {
   }, []);
   const say = (t, m) => (typeof window !== 'undefined' && window.alert ? window.alert(`${t}\n${m}`) : Alert.alert(t, m));
   const savePm = async () => { try { const r = await payMethodService.setup(); await Linking.openURL(r.url); } catch (e) { say('Could not start', e.message); } };
-  const toggleAuto = async () => { try { setPm(await payMethodService.autopay(!pm.autopay)); } catch (e) { say('Autopay', e.message); } };
+  const toggleAuto = async () => {
+    try {
+      if (pm.autopay) { setPm(await payMethodService.autopay(false)); return; }
+      const c = await payMethodService.consent();
+      const ok = typeof window !== 'undefined' && window.confirm ? window.confirm(`Turn on autopay?\n\n${c.consent_text}`) : await new Promise(res => Alert.alert('Turn on autopay?', c.consent_text, [{ text: 'Cancel', onPress: () => res(false) }, { text: 'I agree', onPress: () => res(true) }]));
+      if (ok) setPm(await payMethodService.autopay(true, c.consent_version));
+    } catch (e) { say('Autopay', e.message); }
+  };
   const removePm = async () => { try { setPm(await payMethodService.remove()); } catch (e) { say('Error', e.message); } };
   const [profile, setProfile] = useState(null);
   const [payments, setPayments] = useState([]);

@@ -2,7 +2,7 @@ from functools import wraps
 from flask import jsonify
 from flask_jwt_extended import verify_jwt_in_request, get_jwt, get_jwt_identity
 
-ADMIN_ROLES = {"super_admin", "property_manager", "property_admin"}
+ADMIN_ROLES = {"platform_admin", "super_admin", "property_manager", "property_admin"}
 
 
 def require_roles(*roles):
@@ -40,7 +40,7 @@ MANAGER_ROLES = {"property_manager", "property_admin"}
 
 def allowed_property_ids(user):
     """None = the user may see every property of their organisation; otherwise the list of property ids."""
-    if user.role == "super_admin" or getattr(user, "all_properties", True) is not False:
+    if user.role in ("platform_admin", "super_admin") or getattr(user, "all_properties", True) is not False:
         return None
     from models import UserProperty
     return [r.property_id for r in UserProperty.query.filter_by(user_id=user.id).all()]
@@ -50,7 +50,7 @@ def visible_property_ids(user):
     """Ids of every property this user may see (org + per-user limits). Empty list = none."""
     from models import Property
     q = Property.query
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         if not user.org_id:
             return []
         q = q.filter(Property.org_id == user.org_id)
@@ -67,7 +67,7 @@ def org_scope(query, model, user):
         user = get_current_user()
         props = org_scope(Property.query, Property, user).all()
     """
-    if user.role == "super_admin":
+    if user.role == "platform_admin":
         return query          # platform-level: sees all orgs
     if user.org_id is None:
         # Non-super-admin with no org is an anomaly — return nothing

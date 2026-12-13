@@ -20,7 +20,7 @@ from models import User, Lease
 
 ai_bp = Blueprint("ai_insights", __name__)
 
-ADMIN_ROLES = {"super_admin", "property_manager", "property_admin"}
+ADMIN_ROLES = {"platform_admin", "super_admin", "property_manager", "property_admin"}
 
 
 def _check_access(allow_tenant_self=False, tenant_id=None):
@@ -34,7 +34,7 @@ def _check_access(allow_tenant_self=False, tenant_id=None):
 
 
 def _same_org(user, org_id):
-    if user.role == "super_admin":
+    if user.role == "platform_admin":
         return True
     return bool(user.org_id) and user.org_id == org_id
 
@@ -54,14 +54,14 @@ def _scope_property(user, pid):
     if not _same_org(user, p.org_id):
         abort(404)
     from decorators import visible_property_ids
-    if user.role != "super_admin" and p.id not in visible_property_ids(user):
+    if user.role != "platform_admin" and p.id not in visible_property_ids(user):
         abort(404)
     return p
 
 
 def _org_properties(user):
     from models import Property
-    if user.role == "super_admin":
+    if user.role == "platform_admin":
         return Property.query.all()
     from decorators import visible_property_ids
     ids = visible_property_ids(user)
@@ -70,7 +70,7 @@ def _org_properties(user):
 
 def _org_tenants(user, limit=None):
     q = User.query.filter_by(role="tenant")
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         if not user.org_id:
             return []
         q = q.filter_by(org_id=user.org_id)
@@ -79,7 +79,7 @@ def _org_tenants(user, limit=None):
 
 def _leakage_for(user):
     from ai_modules.revenue_leakage import detect_leakage
-    if user.role == "super_admin":
+    if user.role == "platform_admin":
         return detect_leakage(property_id=None, db_session=db.session)
     items = []
     for p in _org_properties(user):
@@ -208,7 +208,7 @@ def ml_models_status():
 def ml_models_train():
     """Train now (super_admin only). Models are saved only if they beat a baseline on hold-out."""
     user = _check_access()
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         abort(403)
     from ai_modules.ml import rent_delay_ml, maintenance_ml, anomaly_ml
     return jsonify({

@@ -166,7 +166,7 @@ def test_refund_reopens_invoice_and_is_idempotent(client, world, monkeypatch):
     assert send(refund).status_code == 200                                     # retried by Stripe
     assert M.RentInvoice.query.get(inv).is_paid is False
     assert sum(p.amount_paid for p in M.PaymentRecord.query.filter_by(invoice_id=inv)) == 600.0
-    assert M.Notification.query.filter_by(type="payment").count() == 1          # one alert to the one admin
+    assert M.Notification.query.filter_by(type="payment").count() == 2          # one alert to each of the org's two admins (manager + owner)
     other = _connect_event("charge.refunded", {"id": "ch_2", "amount_refunded": 100000, "metadata": {"invoice_id": str(inv)}}, account="acct_B")
     send(other)                                                                # wrong account: ignored
     assert sum(p.amount_paid for p in M.PaymentRecord.query.filter_by(invoice_id=inv)) == 600.0

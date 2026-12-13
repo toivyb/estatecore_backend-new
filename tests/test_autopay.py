@@ -8,6 +8,10 @@ from tests.conftest import login
 PW = "Passw0rd!long"
 
 
+def on(client, t):
+    return client.put("/payments/autopay", json={"enabled": True, "consent_version": A.CONSENT_VERSION}, headers=t)
+
+
 class FakeStripe:
     """Records calls; behaves like the pieces of Stripe the app uses."""
     def __init__(self, status="succeeded", fail=False):
@@ -41,11 +45,11 @@ def stripe_ready(app, world, monkeypatch):
 def test_save_method_and_autopay_charges_due_invoice(client, world, stripe_ready):
     t = login(client, world["A"]["tenant_email"])
     assert client.get("/payments/methods", headers=t).get_json()["saved"] is False
-    assert client.put("/payments/autopay", json={"enabled": True}, headers=t).status_code == 409
+    assert on(client, t).status_code == 409
     assert client.post("/payments/methods/setup", headers=t).get_json()["url"].startswith("https://stripe.test")
     v = client.post("/payments/methods/sync", headers=t).get_json()
     assert v["saved"] and v["last4"] == "4242" and "payment_method" not in str(v)
-    assert client.put("/payments/autopay", json={"enabled": True}, headers=t).get_json()["autopay"] is True
+    assert on(client, t).get_json()["autopay"] is True
     out = A.run_autopay()
     assert out["paid"] == 1 and stripe_ready.charges[0]["amount"] == 100000 and stripe_ready.charges[0]["stripe_account"] == "acct_A"
     inv = client.get("/portal/invoices", headers=t).get_json()[0]
@@ -58,10 +62,17 @@ def test_other_orgs_tenant_never_charged_and_failures_pause(client, world, strip
     assert client.post("/payments/methods/setup", headers=tb).status_code == 409      # org B has no Stripe
     t = login(client, world["A"]["tenant_email"])
     client.post("/payments/methods/setup", headers=t); client.post("/payments/methods/sync", headers=t)
-    client.put("/payments/autopay", json={"enabled": True}, headers=t)
+    on(client, t)
     stripe_ready.fail = True
+    import models as M
+    from extensions import db
+    from datetime import datetime, timedelta
     for _ in range(5):
         A.run_autopay()
+        A.run_autopay()                      # a second run the same day does not retry (3-day spacing)
+        pm = M.TenantPaymentMethod.query.first()
+        pm.last_failure_at = datetime.utcnow() - timedelta(days=4)
+        db.session.commit()
     v = client.get("/payments/methods", headers=t).get_json()
     assert v["paused"] is True
     # exactly 3 attempts were made before pausing (each is a failed create; none recorded as paid)
@@ -73,7 +84,7 @@ def test_bank_debit_pending_until_webhook_confirms(client, world, stripe_ready):
     stripe_ready.status = "processing"
     t = login(client, world["A"]["tenant_email"])
     client.post("/payments/methods/setup", headers=t); client.post("/payments/methods/sync", headers=t)
-    client.put("/payments/autopay", json={"enabled": True}, headers=t)
+    on(client, t)
     assert A.run_autopay()["pending"] == 1
     assert client.get("/portal/invoices", headers=t).get_json()[0]["status"] != "paid"
     assert A.run_autopay()["skipped"] == 1        # not charged twice while the debit settles
@@ -86,7 +97,7 @@ def test_bank_debit_pending_until_webhook_confirms(client, world, stripe_ready):
 def test_remove_method_turns_autopay_off(client, world, stripe_ready):
     t = login(client, world["A"]["tenant_email"])
     client.post("/payments/methods/setup", headers=t); client.post("/payments/methods/sync", headers=t)
-    client.put("/payments/autopay", json={"enabled": True}, headers=t)
+    on(client, t)
     v = client.delete("/payments/methods", headers=t).get_json()
     assert v == {"saved": False, "autopay": False}
     assert A.run_autopay()["paid"] == 0

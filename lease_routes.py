@@ -92,9 +92,9 @@ def create_lease():
     tenant = User.query.get(data["tenant_id"])
     prop   = Property.query.get(data["property_id"])
     from decorators import visible_property_ids
-    if user.role != "super_admin" and data["property_id"] not in visible_property_ids(user):
+    if user.role != "platform_admin" and data["property_id"] not in visible_property_ids(user):
         return jsonify({"error": "Property not in your organisation"}), 403
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         if not tenant or tenant.org_id != user.org_id:
             return jsonify({"error": "Tenant not in your organisation"}), 403
         if not prop or prop.org_id != user.org_id:
@@ -159,10 +159,21 @@ def update_lease(lid):
         lease.end_date = date.fromisoformat(data["end_date"]) if data["end_date"] else None
     if "notes"          in data: lease.notes          = data["notes"]
     if "is_active" in data:
-        if data["is_active"] and lease.status == "pending_signature":
-            return jsonify({"error": "Upload the signed lease to activate it", "code": "SIGNED_LEASE_REQUIRED"}), 409
-        lease.is_active = bool(data["is_active"])
-        lease.status = "active" if lease.is_active else "ended"
+        if data["is_active"] and not lease.is_active:
+            # Reactivating (even a lease that was ended or cancelled) needs the signed lease on file, a real tenant
+            # move-in, and a unit nobody else holds. A cancelled/never-signed lease can never be switched on this way.
+            if lease.status in ("pending_signature", "cancelled") or not lease.signed_doc_path or not lease.signed_doc_sha256:
+                return jsonify({"error": "Upload the signed lease to activate it", "code": "SIGNED_LEASE_REQUIRED"}), 409
+            clash = Lease.query.filter(Lease.property_id == lease.property_id, Lease.unit_number == lease.unit_number,
+                                       Lease.id != lease.id, Lease.status.in_(["active", "pending_signature"])).first() \
+                if lease.unit_number else None
+            if clash:
+                return jsonify({"error": "Another lease holds that unit", "code": "UNIT_RESERVED"}), 409
+            activate_lease(lease, user)
+            from audit import audit
+            audit(user, "lease.reactivate", "lease", lease.id)
+        elif not data["is_active"] and lease.is_active:
+            lease.is_active, lease.status = False, "ended"
 
     db.session.commit()
     return jsonify(_serialize(lease))
@@ -220,6 +231,10 @@ def upload_lease_document(lid):
     lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
     if lease.status in ("ended", "cancelled"):
         return jsonify({"error": "That lease is no longer in force", "code": "LEASE_CLOSED"}), 409
+    if lease.signed_doc_path:
+        # The signed document is the legal record: it can't be swapped once filed. Changes go through a new lease.
+        return jsonify({"error": "A signed lease is already on file and can't be replaced. End this lease and create a new one for an amendment.",
+                        "code": "DOC_LOCKED"}), 409
     f = request.files.get("file")
     if not f:
         return jsonify({"error": "Attach the signed lease as a file"}), 400
@@ -231,8 +246,12 @@ def upload_lease_document(lid):
         return jsonify({"error": "The signed lease must be a PDF or an image (JPG/PNG)"}), 400
     rel = f"leases/{lease.id}_{secrets.token_hex(6)}{ext}"
     save_bytes(rel, data)
+    import hashlib
     lease.signed_doc_path = stored_path("leases", rel.split("/", 1)[1])
+    lease.signed_doc_sha256 = hashlib.sha256(data).hexdigest()
     lease.signed_at, lease.signed_by = datetime.utcnow(), user.id
+    from audit import audit
+    audit(user, "lease.document_filed", "lease", lease.id, sha256=lease.signed_doc_sha256, bytes=len(data))
     if lease.status == "pending_signature":
         activate_lease(lease, user)
     db.session.commit()
@@ -247,4 +266,5 @@ def get_lease_document(lid):
     lease = org_scope(Lease.query, Lease, user).filter_by(id=lid).first_or_404()
     if not lease.signed_doc_path:
         return jsonify({"error": "No signed lease on file yet"}), 404
-    return jsonify({"url": signed_url(lease.signed_doc_path), "signed_at": lease.signed_at.isoformat() if lease.signed_at else None})
+    return jsonify({"url": signed_url(lease.signed_doc_path), "signed_at": lease.signed_at.isoformat() if lease.signed_at else None,
+                    "sha256": lease.signed_doc_sha256, "locked": True})

@@ -16,7 +16,7 @@ TEAM_ROLES = ("property_manager", "property_admin", "maintenance")
 
 
 def _super():
-    return require_roles("super_admin")
+    return require_roles("super_admin", "platform_admin")
 
 
 def _d(u):
@@ -82,6 +82,8 @@ def create_user():
         _set_props(u, ids, org)
     if role == "maintenance":
         db.session.add(MaintenanceStaff(org_id=org, name=name, email=email, phone=u.phone, trade=trade, user_id=u.id, is_active=True))
+    from audit import audit
+    audit(me, "user.create", "user", u.id, role=role, all_properties=all_props)
     db.session.commit()
     return jsonify(_d(u)), 201
 
@@ -103,11 +105,15 @@ def update_user(uid):
         if "maintenance" in (u.role, data["role"]):
             return jsonify({"error": "Create a new login to switch between maintenance and manager"}), 400
         u.role = data["role"]
+        u.token_version = (u.token_version or 0) + 1
     if data.get("password"):
         if len(data["password"]) < 12:
             return jsonify({"error": "Password must be at least 12 characters"}), 400
         u.set_password(data["password"])
+        u.token_version = (u.token_version or 0) + 1
     if "is_active" in data:
+        if u.is_active is not False and not data["is_active"]:
+            u.token_version = (u.token_version or 0) + 1
         u.is_active = bool(data["is_active"])
     if "all_properties" in data or "property_ids" in data:
         all_props = bool(data.get("all_properties", u.all_properties is not False))
@@ -132,6 +138,9 @@ def deactivate_user(uid):
     me = get_current_user()
     u = _team_query(me).filter(User.id == uid).first_or_404()
     u.is_active = False
+    u.token_version = (u.token_version or 0) + 1
+    from audit import audit
+    audit(me, "user.deactivate", "user", u.id)
     staff = MaintenanceStaff.query.filter_by(user_id=u.id).first()
     if staff:
         staff.is_active = False

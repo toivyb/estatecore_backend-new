@@ -116,7 +116,7 @@ def add_member():
     data = request.get_json() or {}
     prop = _property_or_404(user, data.get("property_id"))
     target = User.query.get(data.get("user_id"))
-    if not target or (user.role != "super_admin" and target.org_id != user.org_id):
+    if not target or (user.role != "platform_admin" and target.org_id != user.org_id):
         abort(404)
     if HOAMember.query.filter_by(property_id=prop.id, user_id=target.id).first():
         return jsonify({"error": "User is already a member of this community"}), 409

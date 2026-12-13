@@ -38,7 +38,7 @@ def _valid_new_password(pw):
 
 
 def _issue_tokens(user):
-    claims = {"role": user.role}   # decorators.py reads the role from the token
+    claims = {"role": user.role, "tv": user.token_version or 0}   # role + session version are re-checked on every request
     return (create_access_token(identity=str(user.id), additional_claims=claims),
             create_refresh_token(identity=str(user.id), additional_claims=claims))
 
@@ -103,7 +103,7 @@ def refresh():
     The role is re-read from the database, so demotions take effect at the next refresh."""
     claims = get_jwt()
     user = User.query.get(int(get_jwt_identity()))
-    if not user:
+    if not user or user.is_active is False:
         return jsonify({"error": "User not found"}), 401
     _revoke(claims["jti"], "refresh", claims["exp"])
     _purge_expired()
@@ -174,6 +174,7 @@ def reset_password():
     if not user or payload.get("fp") != _pw_fingerprint(user):
         return jsonify({"error": "Reset link is invalid or expired"}), 400   # already used
     user.set_password(data["new_password"])
+    user.token_version = (user.token_version or 0) + 1                    # every existing session and refresh token dies
     LoginAttempt.query.filter_by(email=user.email.lower()).delete()       # lift any lockout
     db.session.commit()
     return jsonify({"msg": "Password updated. Please log in."})
@@ -190,6 +191,7 @@ def change_password():
     if problem:
         return jsonify({"error": problem}), 400
     user.set_password(data["new_password"])
-    _revoke(get_jwt()["jti"], "access", get_jwt()["exp"])      # sign this session out; other devices expire/refresh
+    user.token_version = (user.token_version or 0) + 1         # signs out every device, not just this one
+    _revoke(get_jwt()["jti"], "access", get_jwt()["exp"])
     db.session.commit()
     return jsonify({"msg": "Password changed. Please log in again."})

@@ -34,9 +34,9 @@ def test_monthly_invoices_are_generated_once_and_only_when_due(client, world, au
 
 
 def test_shadow_org_is_not_invoiced(client, world, auth):
-    h = auth.adminA
-    assert client.put("/integrations/mode", json={"mode": "shadow"}, headers=h).status_code == 200
-    assert client.post("/invoices/generate", json={}, headers=h).status_code == 409
+    assert client.put("/integrations/mode", json={"mode": "shadow"}, headers=auth.adminA).status_code == 403   # managers can't flip it
+    assert client.put("/integrations/mode", json={"mode": "shadow"}, headers=auth.ownerA).status_code == 200
+    assert client.post("/invoices/generate", json={}, headers=auth.adminA).status_code == 409
 
 
 def test_add_camera_to_property_and_remove(client, world, auth):

@@ -38,7 +38,7 @@ dashboard_bp = Blueprint("dashboard", __name__)
 
 def _scoped_prop_ids(user):
     """Return a list of property IDs the caller is allowed to see, or None = all."""
-    if user.role == "super_admin":
+    if user.role == "platform_admin":
         return None          # no filter
     from decorators import visible_property_ids
     return visible_property_ids(user)
@@ -71,7 +71,7 @@ def _metrics_for_user(user):
         occupancy_rate = round(occupied / total_properties * 100, 1) if total_properties else 0
 
         # --- Tenants (users with role='tenant' in org) ---
-        if user.role == "super_admin":
+        if user.role == "platform_admin":
             total_tenants = User.query.filter_by(role="tenant").count()
         else:
             total_tenants = org_scope(User.query.filter_by(role="tenant"), User, user).count()

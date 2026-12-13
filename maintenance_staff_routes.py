@@ -89,7 +89,7 @@ def assign_request(rid):
     user = get_current_user()
     req = (MaintenanceRequest.query.join(Property, Property.id == MaintenanceRequest.property_id)
            .filter(MaintenanceRequest.id == rid))
-    if user.role != "super_admin":
+    if user.role != "platform_admin":
         req = req.filter(Property.org_id == user.org_id)
     req = req.first_or_404()
     data = request.get_json() or {}

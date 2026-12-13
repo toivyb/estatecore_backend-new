@@ -48,8 +48,9 @@ def test_refresh_picks_up_role_change(client, world):
     user = M.User.query.filter_by(email="adminA@test.com").first()
     user.role = "tenant"
     db.session.commit()
-    new = client.post("/auth/refresh", headers={"Authorization": f"Bearer {t['refresh_token']}"}).get_json()
-    assert client.get("/tenants", headers={"Authorization": f"Bearer {new['access_token']}"}).status_code == 403
+    # a role change takes effect at once: the old access token and the refresh token both stop working
+    assert client.get("/tenants", headers={"Authorization": f"Bearer {t['access_token']}"}).status_code == 401
+    assert client.post("/auth/refresh", headers={"Authorization": f"Bearer {t['refresh_token']}"}).status_code == 401
 
 
 def test_expired_access_token_reports_code(app, client, world):

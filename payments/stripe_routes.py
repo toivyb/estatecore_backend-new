@@ -17,7 +17,7 @@ from extensions import db
 from models import RentInvoice, PaymentRecord, User
 from decorators import get_current_user, org_scope
 
-ADMIN_ROLES = ("super_admin", "property_manager", "property_admin")
+ADMIN_ROLES = ("platform_admin", "super_admin", "property_manager", "property_admin")
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 
@@ -135,7 +135,7 @@ def create_checkout_session():
             return jsonify({"error": "Forbidden"}), 403
     else:
         caller = get_current_user()
-        if caller.role != "super_admin" and (not caller.org_id or invoice.org_id != caller.org_id):
+        if caller.role != "platform_admin" and (not caller.org_id or invoice.org_id != caller.org_id):
             return jsonify({"error": "Invoice not found"}), 404
 
     from integrations_routes import shadow_block
@@ -241,7 +241,7 @@ def stripe_connect_webhook():
             if org:
                 _apply_account(org, obj)
                 db.session.commit()
-        elif etype in ("checkout.session.completed", "payment_intent.succeeded", "payment_intent.payment_failed") \
+        elif etype in ("checkout.session.completed", "payment_intent.succeeded", "payment_intent.payment_failed", "mandate.updated", "payment_method.detached") \
                 and __import__("autopay_routes").handle_connect_event(etype, obj, account_id):
             pass
         elif etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
@@ -414,7 +414,7 @@ def apply_offline_payment(invoice, amount, method="cash"):
 @jwt_required()
 def record_cash_payment():
     claims = get_jwt()
-    if claims.get("role") not in ("super_admin", "property_manager", "property_admin"):
+    if claims.get("role") not in ("platform_admin", "super_admin", "property_manager", "property_admin"):
         return jsonify({"error": "Forbidden"}), 403
 
     caller = get_current_user()
