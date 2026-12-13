@@ -23,6 +23,13 @@ http.createServer((req, res) => {
     for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k)) headers[k] = v;      // hop-by-hop headers are not forwarded
     headers.host = `${BHOST}:${BPORT}`;
     headers['x-forwarded-proto'] = req.headers['x-forwarded-proto'] || 'http';
+    // The caller's real address, for per-person rate limits and the activity log. Never trust what a caller sends:
+    // only Cloudflare's header, and only when the request came through the tunnel on this machine.
+    const sock = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+    const viaTunnel = sock === '127.0.0.1' || sock === '::1';
+    const cf = req.headers['cf-connecting-ip'];
+    headers['x-forwarded-for'] = viaTunnel && cf && /^[0-9a-fA-F:.]{3,45}$/.test(cf) ? cf : sock;
+    delete headers['x-real-ip'];
     const started = Date.now();
     const up = http.request({ host: BHOST, port: BPORT, method: req.method, path: url.slice(4), headers, agent: false }, (r) => {
       const out = {};

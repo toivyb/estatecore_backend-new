@@ -26,13 +26,27 @@ function Newest-Source {
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 }
 
+function Start-Server {
+  Start-Process -FilePath "node" -ArgumentList "`"$root\scripts\windows\serve-web.js`"" -PassThru -NoNewWindow `
+    -RedirectStandardOutput "$root\logs\app-serve.log" -RedirectStandardError "$root\logs\app-serve.err.log"
+}
+$serverFile = "$root\scripts\windows\serve-web.js"
+
 Build-Web
 $built = Get-Date
-$server = Start-Process -FilePath "node" -ArgumentList "`"$root\scripts\windows\serve-web.js`"" -PassThru -NoNewWindow `
-  -RedirectStandardOutput "$root\logs\app-serve.log" -RedirectStandardError "$root\logs\app-serve.err.log"
+$serverStamp = (Get-Item $serverFile).LastWriteTime
+$server = Start-Server
 while ($true) {
   Start-Sleep -Seconds 15
   if ($server.HasExited) { "[$(Get-Date -Format s)] web server stopped, exiting so the task restarts it" | Out-File -Append -Encoding utf8 $log; exit 1 }
+  if ((Get-Item $serverFile).LastWriteTime -ne $serverStamp) {      # the web server itself was updated: restart it
+    Start-Sleep -Seconds 3
+    "[$(Get-Date -Format s)] web server updated, restarting it" | Out-File -Append -Encoding utf8 $log
+    Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+    $serverStamp = (Get-Item $serverFile).LastWriteTime
+    $server = Start-Server
+  }
   $n = Newest-Source
   if ($n -and $n.LastWriteTime -gt $built) { Start-Sleep -Seconds 5; $built = Get-Date; Build-Web }
 }

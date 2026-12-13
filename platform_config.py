@@ -42,6 +42,9 @@ FIELDS = {
     "CAMERA_AFTER_HOURS_START": ("devices", "After-hours start (hour, 0-23)", "int", {"min": 0, "max": 23, "default": 22}),
     "CAMERA_AFTER_HOURS_END": ("devices", "After-hours end (hour, 0-23)", "int", {"min": 0, "max": 23, "default": 6}),
     # Logins
+    "GOOGLE_CLIENT_ID": ("logins", "Google sign-in: OAuth client ID", "text",
+                         {"pattern": r"[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com",
+                          "hint": "…apps.googleusercontent.com (empty = no Google button)"}),
     "PLATFORM_ADMIN_EMAILS": ("logins", "Platform admin logins (comma separated emails)", "emails",
                               {"hint": "these logins see every client"}),
     "ACCESS_TOKEN_MINUTES": ("logins", "Minutes before the app re-checks a login", "int", {"min": 5, "max": 240, "default": 30}),
@@ -52,7 +55,7 @@ FIELDS = {
                    {"pattern": r"https://[A-Za-z0-9]+@[A-Za-z0-9.\-]+(/[0-9]+)", "hint": "https://…@….ingest.sentry.io/123"}),
 }
 SECTIONS = [("payments", "Payments (Stripe)"), ("site", "Web address"), ("rent", "Rent rules"),
-            ("devices", "Gates & cameras"), ("logins", "Logins & uploads"), ("monitoring", "Monitoring")]
+            ("devices", "Gates & cameras"), ("logins", "Sign-in, logins & uploads"), ("monitoring", "Monitoring")]
 SERVER_ONLY = ["SECRET_KEY", "JWT_SECRET_KEY", "DATABASE_URL", "INTEGRATION_ENC_KEY", "FLASK_ENV", "FLASK_DEBUG"]
 
 _cache = {"at": 0.0, "data": None}
@@ -207,6 +210,8 @@ def _check(key, raw):
         if extra.get("pattern") and not re.fullmatch(extra["pattern"], v):
             return None, f"{label}: that doesn't look right ({extra.get('hint')})"
         return v, None
+    if extra.get("pattern") and kind == "text" and not re.fullmatch(extra["pattern"], v):
+        return None, f"{label}: that doesn't look right ({extra.get('hint')})"
     if kind in ("int", "number"):
         try:
             n = float(v)

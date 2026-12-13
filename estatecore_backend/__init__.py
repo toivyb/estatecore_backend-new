@@ -84,7 +84,7 @@ def create_app(config_class=Config):
                            "multiply the real limit. (Set ALLOW_MEMORY_RATE_LIMITS=1 to accept that on a single worker.)")
     limiter = Limiter(
         app=app,
-        key_func=get_remote_address,
+        key_func=lambda: __import__("client_ip").client_ip() or get_remote_address(),   # real caller behind the app server
         default_limits=["200 per hour", "50 per minute"],
         storage_uri=storage_uri,
     )
@@ -98,7 +98,7 @@ def create_app(config_class=Config):
     _register_blueprints(app)
 
     # Strict throttle on credential endpoints (decorating inside the route did nothing).
-    for endpoint in ("auth.login",):
+    for endpoint in ("auth.login", "auth.google_login"):
         view = app.view_functions.get(endpoint)
         if view:
             app.view_functions[endpoint] = limiter.limit("10 per minute")(view)

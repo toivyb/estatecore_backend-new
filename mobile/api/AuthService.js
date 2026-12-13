@@ -155,6 +155,32 @@ class AuthService {
     if (!res.ok) throw new Error('Could not send the reset email. Try again later.');
   }
 
+  // Which sign-in options the server offers (e.g. the Google OAuth client ID)
+  async authConfig() {
+    this.assertConfigured();
+    const res = await fetch(`${BASE_URL}/auth/config`, { headers: { 'X-Project-ID': PROJECT_ID } });
+    if (!res.ok) return {};
+    return res.json().catch(() => ({}));
+  }
+
+  // Sign in with the ID token Google's button gave the browser
+  async loginWithGoogle(credential) {
+    this.assertConfigured();
+    const res = await fetch(`${BASE_URL}/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Project-ID': PROJECT_ID },
+      body: JSON.stringify({ credential }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.msg || `Google sign-in failed (HTTP ${res.status})`);
+    const token = data.access_token || data.token;
+    await this.saveToken(token);
+    await this.saveRefreshToken(data.refresh_token);
+    const user = data.user || await this.fetchMe(token);
+    await this.saveUser(user);
+    return { token, user };
+  }
+
   // Sets a new password from the link in the reset email (token is in the link)
   async resetPassword(token, newPassword) {
     this.assertConfigured();

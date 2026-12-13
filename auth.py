@@ -82,7 +82,8 @@ def login():
 
     user = User.query.filter_by(email=email).first()
     ok = bool(user and user.is_active is not False and user.check_password(password))
-    db.session.add(LoginAttempt(email=email.lower(), ip=request.remote_addr, success=ok))
+    from client_ip import client_ip
+    db.session.add(LoginAttempt(email=email.lower(), ip=client_ip(), success=ok))
     db.session.commit()
     if not ok:
         return jsonify({"error": "Invalid credentials"}), 401
@@ -94,6 +95,73 @@ def login():
         "token": access,            # backwards compat alias
         "user": _user_dict(user),
     })
+
+
+# ── Sign in with Google ───────────────────────────────────────────────────────
+# The app shows Google's button; Google hands the browser a signed ID token, which we check here against Google's
+# public keys and our OAuth client ID. Only people who already have an EstateCore login (same email) get in:
+# Google proves who they are, EstateCore still decides whether they may enter.
+GOOGLE_CERTS = "https://www.googleapis.com/oauth2/v3/certs"
+GOOGLE_ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
+_google_keys = None
+
+
+def verify_google_credential(credential, client_id):
+    """Return the verified claims of a Google ID token, or raise ValueError with a plain reason."""
+    import jwt
+    global _google_keys
+    if _google_keys is None:
+        _google_keys = jwt.PyJWKClient(GOOGLE_CERTS, cache_keys=True, lifespan=3600, timeout=10)
+    try:
+        key = _google_keys.get_signing_key_from_jwt(credential)
+        claims = jwt.decode(credential, key.key, algorithms=["RS256"], audience=client_id,
+                            options={"require": ["exp", "iat", "aud", "iss", "sub"]}, leeway=30)
+    except jwt.PyJWKClientError:
+        raise ValueError("Couldn't reach Google to check the sign-in. Try again in a moment.")
+    except (jwt.InvalidTokenError, jwt.PyJWTError, ValueError, TypeError):
+        raise ValueError("Google sign-in couldn't be verified. Try again.")
+    if claims.get("iss") not in GOOGLE_ISSUERS:
+        raise ValueError("Google sign-in couldn't be verified. Try again.")
+    if not claims.get("email") or claims.get("email_verified") is not True:
+        raise ValueError("That Google account has no verified email address.")
+    return claims
+
+
+@auth_bp.route("/auth/config", methods=["GET"])
+def auth_config():
+    """Public: which sign-in options the login screen should show."""
+    import platform_config
+    return jsonify({"google_client_id": platform_config.get("GOOGLE_CLIENT_ID") or None})
+
+
+@auth_bp.route("/auth/google", methods=["POST"])
+def google_login():
+    # Rate limited like /auth/login (see create_app).
+    import platform_config
+    from client_ip import client_ip
+    client_id = platform_config.get("GOOGLE_CLIENT_ID")
+    if not client_id:
+        return jsonify({"error": "Google sign-in isn't set up on this server", "code": "GOOGLE_OFF"}), 503
+    credential = (request.get_json(silent=True) or {}).get("credential") or ""
+    if not credential or len(credential) > 8000:
+        return jsonify({"error": "Missing Google sign-in"}), 400
+    try:
+        claims = verify_google_credential(credential, client_id)
+    except ValueError as e:
+        return jsonify({"error": str(e), "code": "GOOGLE_INVALID"}), 401
+    email = claims["email"].strip().lower()
+    user = User.query.filter(db.func.lower(User.email) == email).first()
+    if not user or user.is_active is False:
+        db.session.add(LoginAttempt(email=email, ip=client_ip(), success=False))
+        db.session.commit()
+        return jsonify({"error": f"There's no EstateCore login for {email}. Ask whoever manages your account to add this email, "
+                                 "or sign in with your email and password.", "code": "NO_ACCOUNT"}), 403
+    db.session.add(LoginAttempt(email=email, ip=client_ip(), success=True))
+    from audit import audit
+    audit(user, "auth.google_login", "user", user.id)
+    db.session.commit()
+    access, refresh_token = _issue_tokens(user)
+    return jsonify({"access_token": access, "refresh_token": refresh_token, "token": access, "user": _user_dict(user)})
 
 
 @auth_bp.route("/auth/refresh", methods=["POST"])

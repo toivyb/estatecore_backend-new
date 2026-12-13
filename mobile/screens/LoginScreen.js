@@ -1,7 +1,7 @@
 // mobile/screens/LoginScreen.js
 // Wired to POST /auth/login → { token }
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View, Image, TextInput, TouchableOpacity,
   Text, StyleSheet, ActivityIndicator, Alert, KeyboardAvoidingView, Platform,
@@ -12,6 +12,46 @@ export default function LoginScreen({ navigation }) {
   const [email, setEmail]       = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading]   = useState(false);
+  const [googleId, setGoogleId] = useState(null);
+
+  const goHome = (user) => navigation.replace(user.role === 'tenant' ? 'TenantHome' : user.role === 'maintenance' ? 'MyJobs' : 'Dashboard');
+
+  // "Sign in with Google" (browser app only): shown when a Google client ID is saved in Server settings.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
+    let alive = true;
+    authService.authConfig().then(c => { if (alive && c && c.google_client_id) setGoogleId(c.google_client_id); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    if (!googleId) return undefined;
+    let alive = true;
+    const onCredential = async (resp) => {
+      setLoading(true);
+      try { const { user } = await authService.loginWithGoogle(resp.credential); if (alive) goHome(user); }
+      catch (err) { Alert.alert('Google sign-in', err.message); }
+      finally { if (alive) setLoading(false); }
+    };
+    const draw = () => {
+      const g = window.google && window.google.accounts && window.google.accounts.id;
+      const box = document.getElementById('google-signin');
+      if (!g || !box || !alive) return;
+      g.initialize({ client_id: googleId, callback: onCredential, ux_mode: 'popup', auto_select: false });
+      box.innerHTML = '';
+      g.renderButton(box, { theme: 'outline', size: 'large', text: 'signin_with', shape: 'pill', width: 300 });
+    };
+    if (window.google && window.google.accounts) draw();
+    else {
+      let tag = document.getElementById('gsi-script');
+      if (!tag) {
+        tag = document.createElement('script');
+        tag.id = 'gsi-script'; tag.src = 'https://accounts.google.com/gsi/client'; tag.async = true; tag.defer = true;
+        document.head.appendChild(tag);
+      }
+      tag.addEventListener('load', draw);
+    }
+    return () => { alive = false; };
+  }, [googleId]); // eslint-disable-line
 
   const handleLogin = async () => {
     if (!email.trim() || !password.trim()) {
@@ -22,9 +62,7 @@ export default function LoginScreen({ navigation }) {
     setLoading(true);
     try {
       const { user } = await authService.login(email.trim(), password);
-      // Navigate based on role
-      // Backend roles: super_admin / property_manager / property_admin (staff) and tenant (resident portal)
-      navigation.replace(user.role === 'tenant' ? 'TenantHome' : user.role === 'maintenance' ? 'MyJobs' : 'Dashboard');
+      goHome(user);       // by role: tenants → their home, maintenance → their jobs, staff → dashboard
     } catch (err) {
       Alert.alert(
         'Login failed',
@@ -86,6 +124,13 @@ export default function LoginScreen({ navigation }) {
           : <Text style={styles.buttonText}>Sign In</Text>
         }
       </TouchableOpacity>
+
+      {googleId ? (
+        <View style={{ alignItems: 'center', marginTop: 18 }}>
+          <Text style={{ color: '#64748b', fontSize: 13, marginBottom: 10 }}>or</Text>
+          <View nativeID="google-signin" style={{ minHeight: 44 }} />
+        </View>
+      ) : null}
 
       <TouchableOpacity
         onPress={async () => {

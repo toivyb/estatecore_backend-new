@@ -173,7 +173,7 @@ def set_autopay():
         pm.autopay = True
         pm.autopay_consent_at = datetime.utcnow()
         pm.autopay_consent_text = f"[{CONSENT_VERSION}] {CONSENT_TEXT} (method: {pm.kind} ending {pm.last4})"
-        pm.autopay_consent_ip = (request.headers.get("X-Forwarded-For", request.remote_addr) or "")[:64]
+        pm.autopay_consent_ip = (__import__("client_ip").client_ip() or "")[:64]
         audit(user, "autopay.enable", "payment_method", pm.id, consent=CONSENT_VERSION, last4=pm.last4)
     elif pm:
         pm.autopay = False                      # turning it off never resets the failure counter
