@@ -13,14 +13,31 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascr
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.woff': 'font/woff',
   '.woff2': 'font/woff2', '.map': 'application/json', '.webmanifest': 'application/manifest+json' };
 
+const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'proxy-authorization', 'proxy-authenticate']);
+process.on('uncaughtException', (e) => console.error(`${new Date().toISOString()} uncaught: ${e && e.stack || e}`));
+
 http.createServer((req, res) => {
   const url = (req.url || '/').split('#')[0];
   if (url.startsWith('/api/')) {
-    const up = http.request({ host: BHOST, port: BPORT, method: req.method, path: url.slice(4),
-      headers: { ...req.headers, host: `${BHOST}:${BPORT}`, 'x-forwarded-proto': req.headers['x-forwarded-proto'] || 'http' } },
-      (r) => { res.writeHead(r.statusCode || 502, r.headers); r.pipe(res); });
-    up.on('error', () => { if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'Backend is not reachable (it may be restarting)' })); });
+    const headers = {};
+    for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k)) headers[k] = v;      // hop-by-hop headers are not forwarded
+    headers.host = `${BHOST}:${BPORT}`;
+    headers['x-forwarded-proto'] = req.headers['x-forwarded-proto'] || 'http';
+    const started = Date.now();
+    const up = http.request({ host: BHOST, port: BPORT, method: req.method, path: url.slice(4), headers, agent: false }, (r) => {
+      const out = {};
+      for (const [k, v] of Object.entries(r.headers)) if (!HOP.has(k)) out[k] = v;
+      res.writeHead(r.statusCode || 502, out);
+      r.pipe(res);
+      console.log(`${new Date().toISOString()} ${req.method} ${url.split('?')[0]} -> ${r.statusCode} ${Date.now() - started}ms`);
+    });
+    up.on('error', (e) => {
+      console.error(`${new Date().toISOString()} ${req.method} ${url.split('?')[0]} backend error: ${e.code || e.message}`);
+      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Backend is not reachable (it may be restarting)' }));
+    });
+    req.on('error', () => up.destroy());
+    res.on('close', () => { if (!res.writableEnded) up.destroy(); });
     return req.pipe(up);
   }
   let rel;
