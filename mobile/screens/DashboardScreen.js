@@ -117,6 +117,7 @@ export default function DashboardScreen({ navigation }) {
             { label: '🏘️  HOA',            screen: 'HOA',            color: '#1f2a2a' },
             { label: '🎥  Security',       screen: 'Security',       color: '#2a1a1a' },
             { label: '🤖  AI Insights',   screen: 'AIInsights',     color: '#1a1f35' },
+            ...(role === 'platform_admin' ? [{ label: '🏛️  Clients', screen: 'Clients', color: '#1e2a45' }] : []),
             ...(role === 'super_admin' || role === 'platform_admin' ? [
               { label: '🧑‍💼  Team logins',   screen: 'Users',          color: '#1e2a45' },
               { label: '⚙️  Settings',      screen: 'Settings',       color: '#1a1f35' },

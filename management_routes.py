@@ -11,7 +11,7 @@ Invoices    — /invoices      (admin create + list)
 All routes require a valid JWT.  Write operations require an admin role.
 Queries are automatically scoped to the caller's org_id (super_admin sees all).
 """
-from datetime import datetime
+from datetime import date, datetime
 
 import os
 import uuid as _uuid
@@ -25,7 +25,7 @@ from models import (
 )
 from uploads import signed_url, is_internal
 from sqlalchemy.exc import IntegrityError
-from decorators import admin_required, get_current_user, org_scope, ensure_org, ADMIN_ROLES
+from decorators import admin_required, get_current_user, org_scope, ensure_org, acting_org, ADMIN_ROLES
 
 # Mobile status slugs -> stored values
 _STATUS_MAP = {"open": "Pending", "in_progress": "In Progress", "resolved": "Resolved", "cancelled": "Cancelled"}
@@ -91,7 +91,7 @@ def create_property():
         return jsonify({"error": "units must be a number and monthly_rent a number"}), 400
     if default_rent < 0:
         return jsonify({"error": "monthly_rent can't be negative"}), 400
-    org = ensure_org(user)
+    org = acting_org(user, data)
     prop = Property(
         name    = name,
         address = data.get("address", "").strip() or None,
@@ -283,14 +283,14 @@ def create_tenant():
         return jsonify({"error": "Email already registered"}), 409
 
     new_plate = (data.get("plate") or "").strip()
-    if new_plate and _plate_taken(ensure_org(user), new_plate):
+    if new_plate and _plate_taken(acting_org(user, data), new_plate):
         return jsonify({"error": "Another tenant already has that plate", "code": "PLATE_TAKEN"}), 409
     tenant = User(
         name   = name,
         email  = email,
         role   = "tenant",
         plate  = data.get("plate", "").strip() or None,
-        org_id = ensure_org(user),
+        org_id = acting_org(user, data),
     )
     tenant.set_password(password)
     db.session.add(tenant)
@@ -411,9 +411,9 @@ def tenant_record_payment(tid):
     from models import RentInvoice
     from payments.stripe_routes import apply_offline_payment
     user = get_current_user()
-    org_scope(User.query.filter_by(role="tenant"), User, user).filter_by(id=tid).first_or_404()
+    tenant_row = org_scope(User.query.filter_by(role="tenant"), User, user).filter_by(id=tid).first_or_404()
     from integrations_routes import shadow_block
-    blocked = shadow_block(user.org_id, "Recording payments")
+    blocked = shadow_block(tenant_row.org_id, "Recording payments")
     if blocked:
         return blocked
     data = request.get_json() or {}
@@ -429,8 +429,20 @@ def tenant_record_payment(tid):
 
     q = org_scope(RentInvoice.query, RentInvoice, user).filter_by(tenant_id=tid, is_paid=False)
     invoice = q.filter_by(id=data["invoice_id"]).first() if data.get("invoice_id") else q.order_by(RentInvoice.due_date.asc()).first()
+    if not invoice and data.get("invoice_id"):
+        return jsonify({"error": "That invoice was not found or is already paid"}), 404
     if not invoice:
-        return jsonify({"error": "No unpaid invoice found for this tenant"}), 404
+        # Nothing is billed yet (e.g. the lease is still waiting for its signature). Take the money anyway:
+        # open an invoice on the tenant's lease for it, so it shows in their balance and the reports.
+        from models import Lease
+        lease = (Lease.query.filter(Lease.tenant_id == tid, Lease.status.in_(["active", "pending_signature"]))
+                 .order_by(Lease.id.desc()).first())
+        if not lease:
+            return jsonify({"error": "This tenant has no lease yet. Assign them to a unit first, then record the payment."}), 400
+        invoice = RentInvoice(tenant_id=tid, property_id=lease.property_id, amount_due=amount,
+                              due_date=date.today(), org_id=lease.org_id or tenant_row.org_id)
+        db.session.add(invoice)
+        db.session.flush()
 
     record, total = apply_offline_payment(invoice, amount, method)
     return jsonify({"message": "Payment recorded", "payment_id": record.id, "invoice_id": invoice.id,
@@ -761,7 +773,7 @@ def create_invoice():
         return jsonify({"error": "Property not found in your organisation"}), 404
 
     from integrations_routes import shadow_block
-    blocked = shadow_block(user.org_id, "Creating invoices")
+    blocked = shadow_block(tenant.org_id, "Creating invoices")
     if blocked:
         return blocked
 
@@ -770,7 +782,7 @@ def create_invoice():
         property_id = property_id,
         amount_due  = float(amount_due),
         due_date    = due_date,
-        org_id      = ensure_org(user),
+        org_id      = tenant.org_id or ensure_org(user),
     )
     db.session.add(inv)
     db.session.commit()

@@ -117,3 +117,17 @@ def ensure_org(user):
         user.org_id = org.id
         db.session.commit()
     return user.org_id
+
+
+def acting_org(user, data=None):
+    """Organisation a create-call writes into. The platform admin picks a client with client_id; everyone else
+    writes into their own organisation."""
+    from flask import abort, request
+    if user.role == "platform_admin":
+        cid = (data or {}).get("client_id") or request.args.get("client_id")
+        if cid:
+            from models import Organization
+            if not str(cid).isdigit() or not Organization.query.get(int(cid)):
+                abort(404)
+            return int(cid)
+    return ensure_org(user)

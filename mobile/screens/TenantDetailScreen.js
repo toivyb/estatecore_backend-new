@@ -13,6 +13,7 @@ export default function TenantDetailScreen({ route, navigation }) {
   const { tenant: initial } = route.params;
   const [tenant, setTenant] = useState(initial);
   const [payments, setPayments] = useState([]);
+  const [method, setMethod] = useState('cash');
   const [loading, setLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
   const [amount, setAmount] = useState('');
@@ -38,7 +39,7 @@ export default function TenantDetailScreen({ route, navigation }) {
     if (!amt || amt <= 0) return Alert.alert('Invalid amount');
     setRecording(true);
     try {
-      await tenantService.recordPayment(tenant.id, { amount: amt, method: 'cash' });
+      await tenantService.recordPayment(tenant.id, { amount: amt, method });
       Alert.alert('✓ Payment recorded');
       setModalVisible(false);
       setAmount('');
@@ -136,7 +137,14 @@ export default function TenantDetailScreen({ route, navigation }) {
       <Modal visible={modalVisible} transparent animationType="slide">
         <View style={styles.overlay}>
           <View style={styles.modal}>
-            <Text style={styles.modalTitle}>Record Cash Payment</Text>
+            <Text style={styles.modalTitle}>Record Payment</Text>
+            <View style={{ flexDirection: 'row', marginBottom: 10 }}>
+              {[['cash', 'Cash'], ['bank_transfer', 'Bank transfer'], ['cheque', 'Cheque']].map(([k, l]) => (
+                <TouchableOpacity key={k} onPress={() => setMethod(k)} style={{ paddingVertical: 8, paddingHorizontal: 12, marginRight: 8, borderRadius: 16, backgroundColor: method === k ? '#4f8ef7' : '#1a1d27', borderWidth: 1, borderColor: '#2e3450' }}>
+                  <Text style={{ color: method === k ? '#fff' : '#94a3b8', fontSize: 13 }}>{l}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
             <TextInput
               style={styles.input}
               placeholder="Amount ($)"

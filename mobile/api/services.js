@@ -268,6 +268,13 @@ export const settingsService = {
   connectOnboard: () => apiClient.post('/payments/connect/onboard', {}),
 };
 
+export const clientService = {
+  list:   ()         => apiClient.get('/clients'),
+  get:    (id)       => apiClient.get(`/clients/${id}`),
+  create: (d)        => apiClient.post('/clients', d),
+  update: (id, d)    => apiClient.patch(`/clients/${id}`, d),
+};
+
 export const authApi = {
   changePassword: (current_password, new_password) => apiClient.post('/auth/change-password', { current_password, new_password }),
 };
