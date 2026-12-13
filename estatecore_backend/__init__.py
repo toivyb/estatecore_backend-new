@@ -225,7 +225,7 @@ def _register_blueprints(app):
     if os.environ.get("FLASK_ENV") != "development":
         try:
             from scheduler import schedule_jobs
-            schedule_jobs()
+            schedule_jobs(app)
         except Exception as e:
             app.logger.warning(f"Scheduler not started: {e}")
 

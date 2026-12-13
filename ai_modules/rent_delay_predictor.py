@@ -22,6 +22,14 @@ def predict_delay(tenant_id, db_session=None):
 
     from models import RentInvoice, PaymentRecord
 
+    try:
+        from ai_modules.ml import rent_delay_ml
+        ml = rent_delay_ml.predict(tenant_id, db_session)
+        if ml:
+            return ml
+    except Exception:
+        pass  # fall back to rules
+
     today = date.today()
     invoices = db_session.query(RentInvoice).filter_by(tenant_id=tenant_id).all()
 
@@ -113,4 +121,4 @@ def predict_delay(tenant_id, db_session=None):
     else:
         label, color = "Very Likely On Time", "green"
 
-    return {"risk": risk, "label": label, "color": color, "factors": factors}
+    return {"risk": risk, "label": label, "color": color, "factors": factors, "method": "rules"}

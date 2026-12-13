@@ -104,7 +104,26 @@ def forecast_maintenance(property_id, db_session=None):
     else:
         risk, color = "Low", "green"
 
+    ml = None
+    try:
+        from ai_modules.ml import maintenance_ml
+        ml = maintenance_ml.predict(property_id, db_session)
+    except Exception:
+        ml = None
+    if ml:
+        expected = ml["expected_requests"]
+        per_unit = expected / max(units, 1)
+        if per_unit >= 1.5 or open_now >= 8:
+            risk, color = "Critical", "red"
+        elif per_unit >= 0.8 or open_now >= 4:
+            risk, color = "High", "amber"
+        elif per_unit >= 0.3:
+            risk, color = "Moderate", "blue"
+        else:
+            risk, color = "Low", "green"
+
     return {
+        **({k: ml[k] for k in ("method", "model_mae", "baseline_mae", "trained_on", "trained_at")} if ml else {}),
         "expected_requests": expected,
         "risk_level":        risk,
         "color":             color,
@@ -112,4 +131,5 @@ def forecast_maintenance(property_id, db_session=None):
         "avg_monthly":       round(avg_monthly, 1),
         "seasonal_factor":   seasonal,
         "recommendations":   recommendations,
+        **({} if ml else {"method": "rules"}),
     }

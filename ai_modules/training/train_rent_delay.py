@@ -1,2 +1,7 @@
+from extensions import db
+from ai_modules.ml import rent_delay_ml
+
+
 def train_rent_delay_model():
-    return 'Rent delay model trained successfully.'
+    """Train for real; returns a result dict (trained True/False + reason)."""
+    return rent_delay_ml.train(db.session)

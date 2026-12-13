@@ -13,33 +13,41 @@ from ai_modules.training.train_revenue_leakage import train_revenue_model
 from ai_modules.training.train_asset_health_score import train_asset_health_model
 
 
-def safe_train(model_name, fn):
-    """Run a training function only if the model is enabled, and log the run."""
-    try:
-        log = TrainingLog.query.filter_by(model_name=model_name).first()
-        if log and not log.is_enabled:
-            print(f"⏭️  Skipping {model_name} (disabled in TrainingLog)")
-            return
-        fn()
-        if not log:
-            log = TrainingLog(model_name=model_name)
-        log.last_trained = datetime.utcnow()
-        db.session.add(log)
-        db.session.commit()
-        print(f"✅ {model_name} retrained successfully.")
-    except Exception as e:
-        print(f"❌ {model_name} training failed: {e}")
+def safe_train(model_name, fn, app=None):
+    """Run a training function (inside an app context) only if enabled; log the real outcome."""
+    from contextlib import nullcontext
+    with (app.app_context() if app is not None else nullcontext()):
+        try:
+            log = TrainingLog.query.filter_by(model_name=model_name).first()
+            if log and not log.is_enabled:
+                print(f"Skipping {model_name} (disabled in TrainingLog)")
+                return None
+            result = fn()
+            if not log:
+                log = TrainingLog(model_name=model_name)
+            if isinstance(result, dict) and result.get("trained"):
+                log.last_trained = datetime.utcnow()
+                print(f"{model_name} trained: {result}")
+            else:
+                print(f"{model_name} NOT trained: {(result or {}).get('reason', result)}")
+            db.session.add(log)
+            db.session.commit()
+            return result
+        except Exception as e:
+            db.session.rollback()
+            print(f"{model_name} training failed: {e}")
+            return {"trained": False, "reason": str(e)}
 
 
-def schedule_jobs():
+def schedule_jobs(app=None):
     scheduler = BackgroundScheduler()
 
-    scheduler.add_job(lambda: safe_train("Lease Model", train_lease_model), "interval", days=30)
-    scheduler.add_job(lambda: safe_train("Rent Delay Model", train_rent_delay_model), "interval", days=30)
-    scheduler.add_job(lambda: safe_train("Maintenance Model", train_maintenance_model), "interval", days=30)
-    scheduler.add_job(lambda: safe_train("Utility Model", train_utility_model), "interval", days=30)
-    scheduler.add_job(lambda: safe_train("Revenue Model", train_revenue_model), "interval", days=30)
-    scheduler.add_job(lambda: safe_train("Asset Health Model", train_asset_health_model), "interval", days=30)
+    scheduler.add_job(lambda: safe_train("Lease Model", train_lease_model, app), "interval", days=30)
+    scheduler.add_job(lambda: safe_train("Rent Delay Model", train_rent_delay_model, app), "interval", days=30)
+    scheduler.add_job(lambda: safe_train("Maintenance Model", train_maintenance_model, app), "interval", days=30)
+    scheduler.add_job(lambda: safe_train("Utility Model", train_utility_model, app), "interval", days=30)
+    scheduler.add_job(lambda: safe_train("Revenue Model", train_revenue_model, app), "interval", days=30)
+    scheduler.add_job(lambda: safe_train("Asset Health Model", train_asset_health_model, app), "interval", days=30)
 
     scheduler.start()
-    print("🧠 AI scheduler started — models retrain every 30 days.")
+    print("ML scheduler started: models retrain every 30 days (only saved if they beat a baseline).")
