@@ -50,7 +50,7 @@ class Config:
 
     # --- CORS ---
     CORS_ORIGINS = [o.strip() for o in os.environ.get(
-        "CORS_ORIGINS", "http://localhost:3000,http://localhost:5173"
+        "CORS_ORIGINS", "http://localhost:3000,http://localhost:5173,http://localhost:8081,http://localhost:19006"
     ).split(",") if o.strip()]
     if os.environ.get("FLASK_ENV", "development") != "development" and not os.environ.get("CORS_ORIGINS"):
         raise RuntimeError("CORS_ORIGINS must be set in production (comma-separated allowed origins).")

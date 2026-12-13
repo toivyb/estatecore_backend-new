@@ -1,19 +1,31 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { View, Image, StyleSheet } from 'react-native';
+import { authService } from '../api/AuthService';
 
-export default function SplashScreen() {
+// Restores a saved session (refreshing silently if needed), then routes by role.
+export default function SplashScreen({ navigation }) {
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      let target = 'Login';
+      try {
+        if (await authService.isAuthenticated()) {
+          const user = await authService.getUser();
+          target = user && user.role === 'tenant' ? 'TenantHome' : user ? 'Dashboard' : 'Login';
+        }
+      } catch { target = 'Login'; }
+      if (alive) navigation.replace(target);
+    })();
+    return () => { alive = false; };
+  }, [navigation]);
+
   return (
     <View style={styles.container}>
-      <Image source={require('../assets/logo.png')} style={{ width: 200, height: 80 }} />
+      <Image source={require('../assets/logo.png')} style={{ width: 200, height: 80 }} resizeMode="contain" />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#f9fafb',
-  },
+  container: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0f1117' },
 });
