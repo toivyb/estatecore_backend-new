@@ -241,6 +241,9 @@ def stripe_connect_webhook():
             if org:
                 _apply_account(org, obj)
                 db.session.commit()
+        elif etype in ("checkout.session.completed", "payment_intent.succeeded", "payment_intent.payment_failed") \
+                and __import__("autopay_routes").handle_connect_event(etype, obj, account_id):
+            pass
         elif etype in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
             # For delayed methods 'completed' fires before funds arrive; only trust 'paid'.
             if obj.get("payment_status") == "paid":

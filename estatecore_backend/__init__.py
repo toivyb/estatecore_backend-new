@@ -234,6 +234,8 @@ def _register_blueprints(app):
     from users_routes import users_bp
     app.register_blueprint(users_bp)
     from settings_routes import settings_bp
+    from autopay_routes import autopay_bp
+    app.register_blueprint(autopay_bp)
     app.register_blueprint(settings_bp)
     app.register_blueprint(staff_bp)
     app.register_blueprint(hoa_bp)
@@ -268,6 +270,15 @@ def _register_blueprints(app):
         from billing import run_scheduled as _invoice_job
         scheduler.add_job(func=lambda: _invoice_job(app), trigger="cron", hour=0, minute=30,
                           id="monthly_invoices_daily", replace_existing=True)   # idempotent; runs before late fees
+        def _autopay_job():
+            with app.app_context():
+                try:
+                    from autopay_routes import run_autopay
+                    app.logger.info("Autopay run: %s", run_autopay())
+                except Exception:
+                    db.session.rollback()
+                    app.logger.exception("Autopay run failed")
+        scheduler.add_job(func=_autopay_job, trigger="cron", hour=9, minute=0, id="autopay_daily", replace_existing=True)
         if not scheduler.running:
             scheduler.start()
         app.logger.info("Late-fee scheduler started ✅")

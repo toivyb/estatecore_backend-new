@@ -4,7 +4,7 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   ActivityIndicator, Alert, TextInput, Modal, Linking,
 } from 'react-native';
-import { portalService } from '../api/services';
+import { portalService, payMethodService } from '../api/services';
 import ThemeToggle from '../components/ThemeToggle';
 import { authService } from '../api/AuthService';
 import FormModal from '../components/FormModal';
@@ -20,6 +20,20 @@ const STATUS = {
 const money = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function TenantHomeScreen({ navigation }) {
+  const [pm, setPm] = useState(null);
+  useEffect(() => {
+    (async () => {
+      try {
+        let v = await payMethodService.get();
+        if (!v.saved) { try { v = await payMethodService.sync(); } catch { /* no Stripe yet */ } }   // picks up a card saved at Stripe just now
+        setPm(v);
+      } catch { setPm(null); }
+    })();
+  }, []);
+  const say = (t, m) => (typeof window !== 'undefined' && window.alert ? window.alert(`${t}\n${m}`) : Alert.alert(t, m));
+  const savePm = async () => { try { const r = await payMethodService.setup(); await Linking.openURL(r.url); } catch (e) { say('Could not start', e.message); } };
+  const toggleAuto = async () => { try { setPm(await payMethodService.autopay(!pm.autopay)); } catch (e) { say('Autopay', e.message); } };
+  const removePm = async () => { try { setPm(await payMethodService.remove()); } catch (e) { say('Error', e.message); } };
   const [profile, setProfile] = useState(null);
   const [payments, setPayments] = useState([]);
   const [unpaid, setUnpaid] = useState([]);
@@ -167,6 +181,30 @@ export default function TenantHomeScreen({ navigation }) {
           <TouchableOpacity style={[styles.newBtn, { alignSelf: 'flex-start', marginBottom: 14 }]} onPress={payAhead}>
             <Text style={styles.newBtnText}>Pay next month ahead</Text>
           </TouchableOpacity>
+
+          {/* Saved payment method + autopay */}
+          <Text style={styles.sectionLabel}>Saved payment method</Text>
+          <View style={{ backgroundColor: '#13161f', borderRadius: 12, padding: 16, borderWidth: 1, borderColor: '#1e2130', marginBottom: 14 }}>
+            {pm && pm.saved ? (
+              <>
+                <Text style={{ color: '#e2e8f0', fontWeight: '600' }}>{pm.kind === 'us_bank_account' ? '🏦' : '💳'}  {(pm.brand || (pm.kind === 'us_bank_account' ? 'Bank account' : 'Card'))} ending {pm.last4}</Text>
+                <Text style={{ color: '#64748b', fontSize: 12, marginTop: 6 }}>
+                  {pm.paused ? 'Autopay is paused after failed attempts. Replace your payment method and turn it on again.'
+                    : pm.autopay ? 'Autopay is ON: rent is charged on the due date.' : 'Autopay is off. You can still pay manually.'}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
+                  <TouchableOpacity style={styles.newBtn} onPress={toggleAuto}><Text style={styles.newBtnText}>{pm.autopay ? 'Turn autopay off' : 'Turn autopay on'}</Text></TouchableOpacity>
+                  <TouchableOpacity style={styles.newBtn} onPress={savePm}><Text style={styles.newBtnText}>Replace</Text></TouchableOpacity>
+                  <TouchableOpacity onPress={removePm} style={{ paddingVertical: 8 }}><Text style={{ color: '#f87171', fontSize: 13 }}>Remove</Text></TouchableOpacity>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={{ color: '#64748b', fontSize: 12 }}>Save a card or bank account so you can pay faster or turn on autopay. It is stored securely by Stripe, not in this app.</Text>
+                <TouchableOpacity style={[styles.newBtn, { alignSelf: 'flex-start', marginTop: 12 }]} onPress={savePm}><Text style={styles.newBtnText}>Add card or bank account</Text></TouchableOpacity>
+              </>
+            )}
+          </View>
 
           {/* Recent Payments */}
           <Text style={styles.sectionLabel}>Recent Payments</Text>

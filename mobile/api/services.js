@@ -272,3 +272,11 @@ export const myJobsService = {
   list:   (all) => apiClient.get(`/staff/me/jobs${all ? '?status=all' : ''}`),
   setStatus: (id, status) => apiClient.patch(`/staff/me/jobs/${id}`, { status }),
 };
+
+export const payMethodService = {
+  get:     ()  => apiClient.get('/payments/methods'),
+  setup:   ()  => apiClient.post('/payments/methods/setup', {}),
+  sync:    ()  => apiClient.post('/payments/methods/sync', {}),
+  remove:  ()  => apiClient.delete('/payments/methods'),
+  autopay: (enabled) => apiClient.put('/payments/autopay', { enabled }),
+};

@@ -211,6 +211,22 @@ class MaintenanceRequest(db.Model):
     assigned_staff = db.relationship("MaintenanceStaff", foreign_keys=[assigned_staff_id])
 
 
+class TenantPaymentMethod(db.Model):
+    """A tenant's saved card / bank account, kept at Stripe on the landlord's connected account (we store only references)."""
+    __tablename__ = "tenant_payment_method"
+    id = db.Column(db.Integer, primary_key=True)
+    tenant_id = db.Column(db.Integer, db.ForeignKey("user.id"), unique=True, nullable=False)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=False)
+    stripe_customer_id = db.Column(db.String(64), nullable=False)
+    payment_method_id = db.Column(db.String(64))
+    kind = db.Column(db.String(20))            # card | us_bank_account
+    brand = db.Column(db.String(30))
+    last4 = db.Column(db.String(8))
+    autopay = db.Column(db.Boolean, default=False)
+    failures = db.Column(db.Integer, default=0)   # autopay stops after 3 failed attempts until the method is replaced
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class UserProperty(db.Model):
     """Which properties a restricted manager/admin/maintenance login may see."""
     __tablename__ = "user_property"
