@@ -21,12 +21,20 @@ def is_scheduler_leader():
         return True
     if _lock_fd is not None:        # this process already won the election
         return True
+    path = os.environ.get("SCHEDULER_LOCK_FILE") or os.path.join(tempfile.gettempdir(), "estatecore-scheduler.lock")
+    fd = None
     try:
-        import fcntl
-        path = os.environ.get("SCHEDULER_LOCK_FILE") or os.path.join(tempfile.gettempdir(), "estatecore-scheduler.lock")
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except ImportError:          # Windows: lock one byte of the file instead
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         _lock_fd = fd
         return True
-    except (ImportError, OSError):   # lock held by another worker (or no fcntl, e.g. Windows)
+    except OSError:                  # another process already holds the lock
+        if fd is not None:
+            os.close(fd)
         return False

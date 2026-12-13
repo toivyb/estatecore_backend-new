@@ -22,7 +22,13 @@ def test_monthly_invoices_are_generated_once_and_only_when_due(client, world, au
     assert r2["created"] == 0 and r2["skipped_existing"] >= 1          # idempotent
     invs = M.RentInvoice.query.filter_by(tenant_id=t["id"]).all()
     assert len(invs) == before + 1 and invs[-1].amount_due == 1000.0
-    assert invs[-1].due_date == due_date_for(date.today().replace(day=1))
+    due = due_date_for(date.today().replace(day=1))
+    if date.today() > due:      # billed after the due date: the tenant gets a few days rather than an instant late bill
+        from billing import LATE_BILL_DAYS
+        from calendar import monthrange
+        last = date.today().replace(day=monthrange(date.today().year, date.today().month)[1])
+        due = min(date.today() + timedelta(days=LATE_BILL_DAYS), last)
+    assert invs[-1].due_date == due
     # a lease that starts after this month's due date is not billed until next month
     t2 = client.post("/tenants", json={"name": "Kim", "email": "kim@t.com", "password": "Passw0rd!long"}, headers=h).get_json()
     u2 = client.post(f"/properties/{pid}/units", json={"unit_number": "2", "monthly_rent": 800}, headers=h).get_json()[0]

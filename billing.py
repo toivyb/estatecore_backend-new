@@ -8,7 +8,7 @@ platform does the billing.
 """
 import os
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import or_
 
@@ -16,6 +16,7 @@ from extensions import db
 from models import Lease, RentInvoice, Notification, PaymentRecord
 
 MOVE_IN_KINDS = ("deposit", "first_month")
+LATE_BILL_DAYS = 5          # a bill created after its due date is due this many days later
 
 
 def due_date_for(month_start):
@@ -55,12 +56,15 @@ def generate_monthly_invoices(month=None, org_id=None, tenant_id=None):
         if exists:
             out["skipped_existing"] += 1
             continue
+        # Billed after the due date (e.g. the server was off): give the tenant a few days instead of a bill
+        # that is late, and fined, the moment it appears.
+        bill_due = due if today <= due or month != today.replace(day=1) else min(today + timedelta(days=LATE_BILL_DAYS), last)
         db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id,
-                                   amount_due=float(lease.monthly_rent), due_date=due, is_paid=False,
+                                   amount_due=float(lease.monthly_rent), due_date=bill_due, is_paid=False,
                                    org_id=lease.org_id, kind="rent", lease_id=lease.id,
                                    description=f"Rent {month:%B %Y}"))
         db.session.add(Notification(user_id=lease.tenant_id, title="Rent invoice", type="info", is_read=False,
-                                    body=f"Your rent of ${lease.monthly_rent:.2f} is due {due.isoformat()}.",
+                                    body=f"Your rent of ${lease.monthly_rent:.2f} is due {bill_due.isoformat()}.",
                                     created_at=datetime.utcnow()))
         out["created"] += 1
     db.session.commit()

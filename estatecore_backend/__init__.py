@@ -274,6 +274,8 @@ def _register_blueprints(app):
     try:
         if not leader:
             raise RuntimeError("not the scheduler leader")
+        if app.config.get("TESTING"):
+            raise RuntimeError("testing")
         from apscheduler.schedulers.background import BackgroundScheduler
         from late_fees import apply_late_fees
         scheduler = BackgroundScheduler()
@@ -287,6 +289,9 @@ def _register_blueprints(app):
         from billing import run_scheduled as _invoice_job
         scheduler.add_job(func=lambda: _invoice_job(app), trigger="cron", hour=0, minute=30,
                           id="monthly_invoices_daily", replace_existing=True)   # idempotent; runs before late fees
+        from datetime import datetime as _dt, timedelta as _td
+        scheduler.add_job(func=lambda: _invoice_job(app), trigger="date", run_date=_dt.now() + _td(minutes=2),
+                          id="monthly_invoices_catchup", replace_existing=True)  # the PC may have been off at 00:30
         def _autopay_job():
             with app.app_context():
                 try:

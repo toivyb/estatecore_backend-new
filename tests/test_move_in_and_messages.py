@@ -1,4 +1,5 @@
 """Security deposit + first month's rent due at signing; announcements that really go out; clients tree."""
+import os
 from datetime import date, timedelta
 
 from tests.conftest import login, sign_lease
@@ -192,3 +193,50 @@ def test_clients_use_the_operators_email_and_whatsapp_template(client, world, au
     body = calls[0][1]["json"]
     assert body["type"] == "template" and body["template"]["name"] == "tenant_notice"
     assert "\n" not in body["template"]["components"][0]["parameters"][0]["text"]
+
+
+def test_scheduler_leader_lock_works_without_fcntl(monkeypatch, tmp_path):
+    """On Windows there is no fcntl: the first process must still become the leader, a second must not."""
+    import builtins
+    import importlib
+    import sys
+    import types
+    import scheduler_leader as sl
+    monkeypatch.setenv("SCHEDULER_LOCK_FILE", str(tmp_path / "lock"))
+    monkeypatch.delenv("RUN_SCHEDULER", raising=False)
+    real_import = builtins.__import__
+    held = set()
+
+    def fake_locking(fd, mode, n):
+        key = os.path.realpath(str(tmp_path / "lock"))
+        if key in held:
+            raise OSError("locked")
+        held.add(key)
+    fake = types.SimpleNamespace(LK_NBLCK=2, locking=fake_locking)
+
+    def no_fcntl(name, *a, **k):
+        if name == "fcntl":
+            raise ImportError("no fcntl here")
+        if name == "msvcrt":
+            return fake
+        return real_import(name, *a, **k)
+    monkeypatch.setattr(builtins, "__import__", no_fcntl)
+    monkeypatch.setattr(sl, "_lock_fd", None)
+    assert sl.is_scheduler_leader() is True          # first process leads
+    monkeypatch.setattr(sl, "_lock_fd", None)        # pretend to be a second process
+    assert sl.is_scheduler_leader() is False
+
+
+def test_rent_billed_after_its_due_date_is_not_instantly_late(client, world, auth):
+    import models as M
+    from billing import generate_monthly_invoices, due_date_for
+    from extensions import db
+    tid = world["A"]["tenant"]
+    M.RentInvoice.query.filter_by(tenant_id=tid).delete(); db.session.commit()
+    generate_monthly_invoices(org_id=world["A"]["org"], tenant_id=tid)
+    inv = M.RentInvoice.query.filter_by(tenant_id=tid, kind="rent").one()
+    if date.today() > due_date_for(date.today().replace(day=1)):
+        assert inv.due_date > date.today()
+    from late_fees import apply_late_fees
+    apply_late_fees()
+    assert M.LateFeeCharge.query.filter_by(invoice_id=inv.id).count() == 0
