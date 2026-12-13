@@ -13,6 +13,7 @@
  *  → PropertyInsightScreen (from property row)
  */
 import React, { useState, useEffect, useCallback } from 'react';
+import { tc } from '../theme';
 import {
   View, Text, ScrollView, TouchableOpacity,
   StyleSheet, ActivityIndicator, RefreshControl, Alert,
@@ -223,7 +224,7 @@ export default function AIInsightsScreen({ navigation }) {
       <Text style={styles.sectionTitle}>🔍  Deep Dive</Text>
       <View style={styles.ctaRow}>
         <TouchableOpacity
-          style={[styles.ctaBtn, { backgroundColor: '#1a1f35' }]}
+          style={[styles.ctaBtn, { backgroundColor: tc('#1a1f35') }]}
           onPress={() => navigation.navigate('PropertyInsight', {})}
         >
           <Text style={styles.ctaIcon}>🏢</Text>
@@ -231,7 +232,7 @@ export default function AIInsightsScreen({ navigation }) {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.ctaBtn, { backgroundColor: '#1a2820' }]}
+          style={[styles.ctaBtn, { backgroundColor: tc('#1a2820') }]}
           onPress={() => navigation.navigate('TenantInsight', {})}
         >
           <Text style={styles.ctaIcon}>👤</Text>
@@ -239,7 +240,7 @@ export default function AIInsightsScreen({ navigation }) {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.ctaBtn, { backgroundColor: '#2a1f1a' }]}
+          style={[styles.ctaBtn, { backgroundColor: tc('#2a1f1a') }]}
           onPress={() => navigation.navigate('LeakageScan', {})}
         >
           <Text style={styles.ctaIcon}>💸</Text>

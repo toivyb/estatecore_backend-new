@@ -6,6 +6,8 @@ import {
 } from 'react-native';
 import { dashboardService } from '../api/services';
 import { authService } from '../api/AuthService';
+import ThemeToggle from '../components/ThemeToggle';
+import { tc } from '../theme';
 
 const StatCard = ({ label, value, color = '#4f8ef7', sub }) => (
   <View style={[styles.statCard, { borderLeftColor: color }]}>
@@ -19,6 +21,8 @@ export default function DashboardScreen({ navigation }) {
   const [metrics, setMetrics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [role, setRole] = useState(null);
+  useEffect(() => { authService.getUser().then(u => setRole(u && u.role)).catch(() => {}); }, []);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -49,9 +53,10 @@ export default function DashboardScreen({ navigation }) {
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Estate Core</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle />
         <TouchableOpacity onPress={logout}>
           <Text style={styles.logoutBtn}>Log out</Text>
-        </TouchableOpacity>
+        </TouchableOpacity></View>
       </View>
 
       {loading && !refreshing ? (
@@ -109,10 +114,14 @@ export default function DashboardScreen({ navigation }) {
             { label: '🏘️  HOA',            screen: 'HOA',            color: '#1f2a2a' },
             { label: '🎥  Security',       screen: 'Security',       color: '#2a1a1a' },
             { label: '🤖  AI Insights',   screen: 'AIInsights',     color: '#1a1f35' },
+            ...(role === 'super_admin' ? [
+              { label: '🧑‍💼  Team logins',   screen: 'Users',          color: '#1e2a45' },
+              { label: '⚙️  Settings',      screen: 'Settings',       color: '#1a1f35' },
+            ] : []),
           ].map(({ label, screen, color }) => (
             <TouchableOpacity
               key={screen}
-              style={[styles.navTile, { backgroundColor: color }]}
+              style={[styles.navTile, { backgroundColor: tc(color) }]}
               onPress={() => navigation.navigate(screen)}
               activeOpacity={0.8}
             >

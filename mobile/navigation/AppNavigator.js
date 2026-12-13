@@ -1,7 +1,7 @@
 // mobile/navigation/AppNavigator.js
 import React from 'react';
 import { Platform } from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, createNavigationContainerRef, StackActions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 import SplashScreen          from '../screens/SplashScreen';
@@ -13,6 +13,9 @@ import TenantsScreen         from '../screens/TenantsScreen';
 import TenantDetailScreen    from '../screens/TenantDetailScreen';
 import MaintenanceScreen     from '../screens/MaintenanceScreen';
 import StaffScreen           from '../screens/StaffScreen';
+import UsersScreen           from '../screens/UsersScreen';
+import SettingsScreen        from '../screens/SettingsScreen';
+import MyJobsScreen          from '../screens/MyJobsScreen';
 import MaintenanceDetailScreen from '../screens/MaintenanceDetailScreen';
 import GateAccessScreen      from '../screens/GateAccessScreen';
 import GatesScreen           from '../screens/GatesScreen';
@@ -62,9 +65,33 @@ const screenOptions = {
   contentStyle: { backgroundColor: '#0f1117' },
 };
 
+const navRef = createNavigationContainerRef();
+
+// Browsers have no pull-to-refresh inside this app, so a downward drag from the top of a screen reloads it.
+function usePullToRefresh() {
+  React.useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return undefined;
+    let y0 = null;
+    const atTop = (el) => { for (let n = el; n && n !== document.body; n = n.parentElement) { if (n.scrollTop > 0) return false; } return true; };
+    const start = (e) => { y0 = atTop(e.target) && e.touches.length === 1 ? e.touches[0].clientY : null; };
+    const end = (e) => {
+      if (y0 == null) return;
+      const dy = (e.changedTouches[0] || {}).clientY - y0; y0 = null;
+      if (dy > 110 && navRef.isReady()) {
+        const r = navRef.getCurrentRoute();
+        if (r && !['Login', 'Splash'].includes(r.name)) navRef.dispatch(StackActions.replace(r.name, r.params));
+      }
+    };
+    document.addEventListener('touchstart', start, { passive: true });
+    document.addEventListener('touchend', end, { passive: true });
+    return () => { document.removeEventListener('touchstart', start); document.removeEventListener('touchend', end); };
+  }, []);
+}
+
 export default function AppNavigator() {
+  usePullToRefresh();
   return (
-    <NavigationContainer linking={linking} documentTitle={{ formatter: () => 'EstateCore' }}>
+    <NavigationContainer ref={navRef} linking={linking} documentTitle={{ formatter: () => 'EstateCore' }}>
       <Stack.Navigator initialRouteName="Splash" screenOptions={screenOptions}>
 
         {/* Auth flow */}
@@ -85,6 +112,9 @@ export default function AppNavigator() {
         />
         <Stack.Screen name="Maintenance" component={MaintenanceScreen} options={{ headerShown: false }} />
         <Stack.Screen name="Staff" component={StaffScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Users" component={UsersScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Settings" component={SettingsScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="MyJobs" component={MyJobsScreen} options={{ headerShown: false }} />
         <Stack.Screen name="MaintenanceDetail"
           component={MaintenanceDetailScreen}
           options={{ title: 'Request', headerShown: true }}

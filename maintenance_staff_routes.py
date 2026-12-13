@@ -111,3 +111,50 @@ def assign_request(rid):
         out = dispatch(req, org)
     db.session.commit()
     return jsonify(out)
+
+
+# ── A maintenance person's own view: only jobs assigned to them ──────────────
+def _me_staff():
+    from decorators import get_current_user
+    user = get_current_user()
+    staff = MaintenanceStaff.query.filter_by(user_id=user.id, is_active=True).first()
+    if user.role != "maintenance" or not staff:
+        abort(403)
+    return staff
+
+
+def _job(r):
+    tenant = User.query.get(r.tenant_id)
+    prop = Property.query.get(r.property_id)
+    lease = Lease.query.filter_by(tenant_id=r.tenant_id, property_id=r.property_id, is_active=True).first()
+    return {"id": r.id, "title": r.title, "description": r.description, "category": r.category, "status": r.status,
+            "property": prop.name if prop else None, "address": prop.address if prop else None,
+            "unit": lease.unit_number if lease else None, "tenant_name": tenant.name if tenant else None,
+            "tenant_phone": tenant.phone if tenant else None, "created_at": r.created_at.isoformat()}
+
+
+@staff_bp.route("/staff/me/jobs", methods=["GET"])
+@jwt_required()
+def my_jobs():
+    staff = _me_staff()
+    q = MaintenanceRequest.query.filter_by(assigned_staff_id=staff.id)
+    if request.args.get("status") != "all":
+        q = q.filter(MaintenanceRequest.status.in_(["Pending", "In Progress"]))
+    return jsonify([_job(r) for r in q.order_by(MaintenanceRequest.created_at.desc()).limit(200).all()])
+
+
+@staff_bp.route("/staff/me/jobs/<int:rid>", methods=["PATCH"])
+@jwt_required()
+def my_job_update(rid):
+    staff = _me_staff()
+    r = MaintenanceRequest.query.filter_by(id=rid, assigned_staff_id=staff.id).first_or_404()
+    status = {"in_progress": "In Progress", "resolved": "Resolved", "open": "Pending"}.get((request.get_json() or {}).get("status"))
+    if not status:
+        return jsonify({"error": "status must be open, in_progress or resolved"}), 400
+    r.status = status
+    from models import Notification
+    from datetime import datetime
+    db.session.add(Notification(user_id=r.tenant_id, title="Maintenance update", type="maintenance", is_read=False,
+                                body=f"Your request '{r.title}' is now {status.lower()}.", created_at=datetime.utcnow()))
+    db.session.commit()
+    return jsonify(_job(r))

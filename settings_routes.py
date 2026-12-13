@@ -1,0 +1,94 @@
+"""Settings screen API (super_admin only): email server, WhatsApp, and the Stripe connection status."""
+import os
+
+from flask import Blueprint, jsonify, request
+from flask_jwt_extended import jwt_required
+
+from decorators import ensure_org, get_current_user, require_roles
+from mailer import _config as mail_config, send_mail_detail
+from org_settings import check_public_host, get_settings, save_settings
+from whatsapp import send_whatsapp, whatsapp_configured
+
+settings_bp = Blueprint("settings", __name__)
+
+
+def _view(org_id):
+    s = get_settings(org_id)
+    mc = mail_config(org_id)
+    return {
+        "email": {"smtp_host": s.get("smtp_host"), "smtp_port": s.get("smtp_port") or 587, "smtp_user": s.get("smtp_user"),
+                  "mail_from": s.get("mail_from"), "has_password": bool(s.get("smtp_password")),
+                  "active_source": mc["source"] if mc else None},
+        "whatsapp": {"provider": s.get("whatsapp_provider"), "twilio_sid": s.get("twilio_sid"),
+                     "whatsapp_from": s.get("whatsapp_from"), "meta_phone_id": s.get("meta_phone_id"),
+                     "has_token": bool(s.get("whatsapp_token")), "configured": whatsapp_configured(org_id)},
+        "payments": {"platform_key_set": bool(os.environ.get("STRIPE_SECRET_KEY")),
+                     "webhook_secret_set": bool(os.environ.get("STRIPE_WEBHOOK_SECRET"))},
+    }
+
+
+@settings_bp.route("/settings", methods=["GET"])
+@jwt_required()
+@require_roles("super_admin")
+def get_all():
+    return jsonify(_view(ensure_org(get_current_user())))
+
+
+@settings_bp.route("/settings/email", methods=["PUT"])
+@jwt_required()
+@require_roles("super_admin")
+def put_email():
+    org = ensure_org(get_current_user())
+    d = request.get_json() or {}
+    host = (d.get("smtp_host") or "").strip()
+    err = check_public_host(host)
+    if err:
+        return jsonify({"error": err}), 400
+    if "@" not in (d.get("mail_from") or ""):
+        return jsonify({"error": "Enter the 'from' email address"}), 400
+    try:
+        port = int(d.get("smtp_port") or 587)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Port must be a number"}), 400
+    save_settings(org, {"smtp_host": host, "smtp_port": port, "smtp_user": (d.get("smtp_user") or "").strip(),
+                        "mail_from": d["mail_from"].strip(), "smtp_password": d.get("smtp_password")})
+    return jsonify(_view(org))
+
+
+@settings_bp.route("/settings/email/test", methods=["POST"])
+@jwt_required()
+@require_roles("super_admin")
+def test_email():
+    user = get_current_user()
+    org = ensure_org(user)
+    to = ((request.get_json() or {}).get("to") or user.email).strip()
+    ok, msg = send_mail_detail(to, "EstateCore test email", "If you can read this, email is working.", org)
+    return jsonify({"ok": ok, "message": msg if not ok else f"Test email sent to {to}"}), 200 if ok else 422
+
+
+@settings_bp.route("/settings/whatsapp", methods=["PUT"])
+@jwt_required()
+@require_roles("super_admin")
+def put_whatsapp():
+    org = ensure_org(get_current_user())
+    d = request.get_json() or {}
+    provider = d.get("provider")
+    if provider not in ("twilio", "meta"):
+        return jsonify({"error": "Choose Twilio or Meta (WhatsApp Cloud API)"}), 400
+    need = {"twilio": ("twilio_sid", "whatsapp_from"), "meta": ("meta_phone_id",)}[provider]
+    if any(not (d.get(k) or "").strip() for k in need):
+        return jsonify({"error": "Fill in all the fields for that provider"}), 400
+    save_settings(org, {"whatsapp_provider": provider, "twilio_sid": (d.get("twilio_sid") or "").strip(),
+                        "whatsapp_from": (d.get("whatsapp_from") or "").strip(),
+                        "meta_phone_id": (d.get("meta_phone_id") or "").strip(), "whatsapp_token": d.get("token")})
+    return jsonify(_view(org))
+
+
+@settings_bp.route("/settings/whatsapp/test", methods=["POST"])
+@jwt_required()
+@require_roles("super_admin")
+def test_whatsapp():
+    org = ensure_org(get_current_user())
+    to = ((request.get_json() or {}).get("to") or "").strip()
+    ok, msg = send_whatsapp(org, to, "EstateCore test message: WhatsApp is working.")
+    return jsonify({"ok": ok, "message": msg if not ok else f"Test message sent to {to}"}), 200 if ok else 422

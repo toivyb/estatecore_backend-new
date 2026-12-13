@@ -126,7 +126,7 @@ def test_account_lockout_after_repeated_failures(client, world):
 
 def test_password_reset_flow_single_use(client, world, monkeypatch):
     sent = []
-    monkeypatch.setattr("mailer.send_mail", lambda to, subject, body: sent.append((to, body)) or True)
+    monkeypatch.setattr("mailer.send_mail", lambda to, subject, body, **k: sent.append((to, body)) or True)
     assert client.post("/auth/forgot-password", json={"email": "nobody@test.com"}).status_code == 200
     assert not sent                                                           # no account, no email, same answer
     assert client.post("/auth/forgot-password", json={"email": "tenantA@test.com"}).status_code == 200

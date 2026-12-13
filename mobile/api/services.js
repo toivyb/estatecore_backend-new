@@ -250,3 +250,25 @@ export const staffService = {
   update: (id, d)    => apiClient.put(`/maintenance-staff/${id}`, d),
   remove: (id)       => apiClient.delete(`/maintenance-staff/${id}`),
 };
+
+export const usersService = {
+  list:   ()      => apiClient.get('/users'),
+  add:    (d)     => apiClient.post('/users', d),
+  update: (id, d) => apiClient.put(`/users/${id}`, d),
+  remove: (id)    => apiClient.delete(`/users/${id}`),
+};
+
+export const settingsService = {
+  get:          ()  => apiClient.get('/settings'),
+  saveEmail:    (d) => apiClient.put('/settings/email', d),
+  testEmail:    (to) => apiClient.post('/settings/email/test', { to }),
+  saveWhatsapp: (d) => apiClient.put('/settings/whatsapp', d),
+  testWhatsapp: (to) => apiClient.post('/settings/whatsapp/test', { to }),
+  connectStatus: () => apiClient.get('/payments/connect/status'),
+  connectOnboard: () => apiClient.post('/payments/connect/onboard', {}),
+};
+
+export const myJobsService = {
+  list:   (all) => apiClient.get(`/staff/me/jobs${all ? '?status=all' : ''}`),
+  setStatus: (id, status) => apiClient.patch(`/staff/me/jobs/${id}`, { status }),
+};

@@ -491,9 +491,8 @@ def list_maintenance():
     if user.role != "super_admin":
         if not user.org_id:
             return jsonify([])
-        prop_ids = [
-            p.id for p in Property.query.filter_by(org_id=user.org_id).all()
-        ]
+        from decorators import visible_property_ids
+        prop_ids = visible_property_ids(user)
         q = q.filter(MaintenanceRequest.property_id.in_(prop_ids))
 
     # Optional filters.
@@ -758,8 +757,8 @@ def create_invoice():
     if not tenant or (user.role != "super_admin" and tenant.org_id != user.org_id):
         return jsonify({"error": "Tenant not found in your organisation"}), 404
 
-    prop = Property.query.get(property_id)
-    if not prop or (user.role != "super_admin" and prop.org_id != user.org_id):
+    prop = org_scope(Property.query, Property, user).filter_by(id=property_id).first()
+    if not prop:
         return jsonify({"error": "Property not found in your organisation"}), 404
 
     from integrations_routes import shadow_block

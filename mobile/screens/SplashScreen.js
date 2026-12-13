@@ -11,7 +11,7 @@ export default function SplashScreen({ navigation }) {
       try {
         if (await authService.isAuthenticated()) {
           const user = await authService.getUser();
-          target = user && user.role === 'tenant' ? 'TenantHome' : user ? 'Dashboard' : 'Login';
+          target = !user ? 'Login' : user.role === 'tenant' ? 'TenantHome' : user.role === 'maintenance' ? 'MyJobs' : 'Dashboard';
         }
       } catch { target = 'Login'; }
       if (alive) navigation.replace(target);

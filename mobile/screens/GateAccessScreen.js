@@ -1,5 +1,6 @@
 // mobile/screens/GateAccessScreen.js
 import React, { useEffect, useState, useCallback } from 'react';
+import { tc } from '../theme';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, RefreshControl, ActivityIndicator, Alert,
@@ -83,8 +84,8 @@ export default function GateAccessScreen({ navigation }) {
     <View style={styles.container}>
       <View style={[styles.header, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
         <Text style={styles.headerTitle}>Gate Access</Text>
-        <TouchableOpacity onPress={() => navigation.navigate('Plates')} style={{ backgroundColor: '#1e3a5f', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, marginRight: 8 }}>
-          <Text style={{ color: '#93c5fd', fontWeight: '700' }}>Plates</Text>
+        <TouchableOpacity onPress={() => navigation.navigate('Plates')} style={{ backgroundColor: tc('#1e3a5f'), borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, marginRight: 8 }}>
+          <Text style={{ color: tc('#93c5fd'), fontWeight: '700' }}>Plates</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => navigation.navigate('Gates')} style={{ backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
           <Text style={{ color: '#fff', fontWeight: '700' }}>Manage gates</Text>
@@ -150,7 +151,7 @@ export default function GateAccessScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f1117' },
+  container: { flex: 1, backgroundColor: tc('#0f1117') },
   header: {
     paddingHorizontal: 20, paddingTop: 56, paddingBottom: 14,
     backgroundColor: '#13161f', borderBottomWidth: 1, borderBottomColor: '#1e2130',

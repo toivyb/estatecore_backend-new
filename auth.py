@@ -81,7 +81,7 @@ def login():
         return resp
 
     user = User.query.filter_by(email=email).first()
-    ok = bool(user and user.check_password(password))
+    ok = bool(user and user.is_active is not False and user.check_password(password))
     db.session.add(LoginAttempt(email=email.lower(), ip=request.remote_addr, success=ok))
     db.session.commit()
     if not ok:
@@ -156,7 +156,7 @@ def forgot_password():
         base = os.environ.get("APP_URL", os.environ.get("BASE_URL", "http://localhost:3000")).rstrip("/")
         send_mail(user.email, "Reset your EstateCore password",
                   f"Use this link within 1 hour to choose a new password:\n\n{base}/reset-password?token={token}\n\n"
-                  "If you did not ask for this, ignore this email.")
+                  "If you did not ask for this, ignore this email.", org_id=user.org_id)
     return jsonify({"msg": "If that email has an account, a reset link has been sent."})
 
 

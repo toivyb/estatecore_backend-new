@@ -53,6 +53,9 @@ def _scope_property(user, pid):
     p = Property.query.get_or_404(pid)
     if not _same_org(user, p.org_id):
         abort(404)
+    from decorators import visible_property_ids
+    if user.role != "super_admin" and p.id not in visible_property_ids(user):
+        abort(404)
     return p
 
 
@@ -60,9 +63,9 @@ def _org_properties(user):
     from models import Property
     if user.role == "super_admin":
         return Property.query.all()
-    if not user.org_id:
-        return []
-    return Property.query.filter_by(org_id=user.org_id).all()
+    from decorators import visible_property_ids
+    ids = visible_property_ids(user)
+    return Property.query.filter(Property.id.in_(ids)).all() if ids else []
 
 
 def _org_tenants(user, limit=None):

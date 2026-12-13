@@ -29,10 +29,34 @@ def get_current_user():
     from models import User
     uid = int(get_jwt_identity())
     user = User.query.get(uid)
-    if not user:
+    if not user or user.is_active is False:        # deactivated logins stop working immediately
         from flask import abort
         abort(401)
     return user
+
+
+MANAGER_ROLES = {"property_manager", "property_admin"}
+
+
+def allowed_property_ids(user):
+    """None = the user may see every property of their organisation; otherwise the list of property ids."""
+    if user.role == "super_admin" or getattr(user, "all_properties", True) is not False:
+        return None
+    from models import UserProperty
+    return [r.property_id for r in UserProperty.query.filter_by(user_id=user.id).all()]
+
+
+def visible_property_ids(user):
+    """Ids of every property this user may see (org + per-user limits). Empty list = none."""
+    from models import Property
+    q = Property.query
+    if user.role != "super_admin":
+        if not user.org_id:
+            return []
+        q = q.filter(Property.org_id == user.org_id)
+    ids = [p.id for p in q.all()]
+    allowed = allowed_property_ids(user)
+    return ids if allowed is None else [i for i in ids if i in set(allowed)]
 
 
 def org_scope(query, model, user):
@@ -48,7 +72,34 @@ def org_scope(query, model, user):
     if user.org_id is None:
         # Non-super-admin with no org is an anomaly — return nothing
         return query.filter(False)
-    return query.filter(model.org_id == user.org_id)
+    if user.role == "maintenance":               # maintenance logins only see their own jobs (/staff/me/jobs)
+        return query.filter(False)
+    query = query.filter(model.org_id == user.org_id)
+    allowed = allowed_property_ids(user)
+    if allowed is not None:                      # a manager limited to certain properties
+        from models import Property, User, Lease
+        if model is Property:
+            query = query.filter(Property.id.in_(allowed))
+        elif hasattr(model, "property_id"):
+            query = query.filter(model.property_id.in_(allowed))
+        elif model is User:                      # tenants: only those living (or reserved) in allowed properties
+            tenant_ids = db_session_query_tenants(allowed)
+            query = query.filter(User.id.in_(tenant_ids))
+    return query
+
+
+def db_session_query_tenants(property_ids):
+    from extensions import db
+    from models import Lease
+    return db.session.query(Lease.tenant_id).filter(Lease.property_id.in_(property_ids or [-1]),
+                                                    Lease.status.in_(["active", "pending_signature"]))
+
+
+def require_property_access(user, property_id):
+    """404 unless this user may see that property (used where code fetches a property by id directly)."""
+    from flask import abort
+    if property_id is None or int(property_id) not in set(visible_property_ids(user)):
+        abort(404)
 
 
 def ensure_org(user):

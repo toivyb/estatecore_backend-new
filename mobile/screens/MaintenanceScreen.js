@@ -1,5 +1,6 @@
 // mobile/screens/MaintenanceScreen.js
 import React, { useEffect, useState, useCallback } from 'react';
+import { tc } from '../theme';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, RefreshControl, ActivityIndicator, Alert,
@@ -78,7 +79,7 @@ export default function MaintenanceScreen({ navigation }) {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Maintenance</Text>
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <TouchableOpacity style={[styles.addBtn, { backgroundColor: '#1e3a5f' }]} onPress={() => navigation.navigate('Staff')}><Text style={[styles.addBtnText, { color: '#4f8ef7' }]}>Staff</Text></TouchableOpacity>
+          <TouchableOpacity style={[styles.addBtn, { backgroundColor: tc('#1e3a5f') }]} onPress={() => navigation.navigate('Staff')}><Text style={[styles.addBtnText, { color: '#4f8ef7' }]}>Staff</Text></TouchableOpacity>
           <TouchableOpacity style={styles.addBtn} onPress={openAdd}><Text style={styles.addBtnText}>+ New request</Text></TouchableOpacity>
         </View>
       </View>
@@ -137,7 +138,7 @@ export default function MaintenanceScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f1117' },
+  container: { flex: 1, backgroundColor: tc('#0f1117') },
   addBtn: { backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 },
   addBtnText: { color: '#fff', fontWeight: '600', fontSize: 13 },
   header: {
@@ -154,7 +155,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8,
     backgroundColor: '#1a1d27', borderWidth: 1, borderColor: '#2e3450',
   },
-  filterTabActive: { backgroundColor: '#1e3a5f', borderColor: '#4f8ef7' },
+  filterTabActive: { backgroundColor: tc('#1e3a5f'), borderColor: '#4f8ef7' },
   filterText: { fontSize: 12, color: '#64748b', fontWeight: '500' },
   filterTextActive: { color: '#4f8ef7' },
   list: { padding: 16, paddingBottom: 40 },

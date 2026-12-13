@@ -3,6 +3,7 @@
  * Shows all active leases with expiry alerts. Tap to view/edit.
  */
 import React, { useState, useCallback } from 'react';
+import { tc } from '../theme';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   RefreshControl, Alert,
@@ -166,7 +167,7 @@ export default function LeasesScreen({ navigation }) {
         )}
       />
 
-      <TouchableOpacity style={[styles.fab, { bottom: 80, backgroundColor: '#1e3a5f' }]} onPress={billNow}>
+      <TouchableOpacity style={[styles.fab, { bottom: 80, backgroundColor: tc('#1e3a5f') }]} onPress={billNow}>
         <Text style={styles.fabText}>Generate invoices</Text>
       </TouchableOpacity>
 
@@ -244,7 +245,7 @@ export default function LeasesScreen({ navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container:     { flex: 1, backgroundColor: '#0f1117' },
+  container:     { flex: 1, backgroundColor: tc('#0f1117') },
   alertBanner:   { backgroundColor: '#f59e0b22', borderBottomWidth: 1,
                    borderBottomColor: '#f59e0b', paddingVertical: 10, paddingHorizontal: 16 },
   alertText:     { color: '#f59e0b', fontSize: 13, fontWeight: '600' },

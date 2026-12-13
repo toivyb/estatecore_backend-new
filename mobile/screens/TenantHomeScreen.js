@@ -5,6 +5,7 @@ import {
   ActivityIndicator, Alert, TextInput, Modal, Linking,
 } from 'react-native';
 import { portalService } from '../api/services';
+import ThemeToggle from '../components/ThemeToggle';
 import { authService } from '../api/AuthService';
 import FormModal from '../components/FormModal';
 import { Chips } from '../components/Pickers';
@@ -125,7 +126,7 @@ export default function TenantHomeScreen({ navigation }) {
       <View style={styles.container}>
         <View style={styles.header}>
           <Text style={styles.headerTitle}>My Home</Text>
-          <TouchableOpacity onPress={logout}><Text style={styles.logout}>Log out</Text></TouchableOpacity>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle /><TouchableOpacity onPress={logout}><Text style={styles.logout}>Log out</Text></TouchableOpacity></View>
         </View>
 
         <ScrollView contentContainerStyle={styles.scroll}>

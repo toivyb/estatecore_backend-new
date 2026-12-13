@@ -9,7 +9,7 @@ def _staff(client, h, name, email, trade):
 
 def test_issue_goes_to_the_right_trade_and_is_emailed(client, world, auth, monkeypatch):
     sent = []
-    monkeypatch.setattr(mailer, "send_mail", lambda to, subject, body: sent.append((to, subject, body)) or True)
+    monkeypatch.setattr(mailer, "send_mail", lambda to, subject, body, **k: sent.append((to, subject, body)) or True)
     h = auth.adminA
     p1 = _staff(client, h, "Pat Plumber", "pat@fix.com", "plumbing")
     _staff(client, h, "Eli Electric", "eli@fix.com", "electrical")
@@ -30,7 +30,7 @@ def test_issue_goes_to_the_right_trade_and_is_emailed(client, world, auth, monke
 def test_no_matching_staff_alerts_admin_and_load_is_balanced(client, world, auth, monkeypatch):
     import models as M
     sent = []
-    monkeypatch.setattr(mailer, "send_mail", lambda to, subject, body: sent.append(to) or True)
+    monkeypatch.setattr(mailer, "send_mail", lambda to, subject, body, **k: sent.append(to) or True)
     h = auth.adminA
     r = client.post("/portal/maintenance", headers=auth.tenantA, json={"title": "Cockroaches in kitchen"})
     assert r.get_json()["category"] == "pest" and r.get_json()["assigned_to"] is None and not sent
@@ -42,7 +42,7 @@ def test_no_matching_staff_alerts_admin_and_load_is_balanced(client, world, auth
 
 def test_staff_are_org_isolated_and_reassignable(client, world, auth, monkeypatch):
     sent = []
-    monkeypatch.setattr(mailer, "send_mail", lambda to, subject, body: sent.append(to) or True)
+    monkeypatch.setattr(mailer, "send_mail", lambda to, subject, body, **k: sent.append(to) or True)
     sa = _staff(client, auth.adminA, "A Plumber", "ap@fix.com", "plumbing")
     sb = _staff(client, auth.adminB, "B Plumber", "bp@fix.com", "plumbing")
     assert [s["id"] for s in client.get("/maintenance-staff", headers=auth.adminA).get_json()["staff"]] == [sa]

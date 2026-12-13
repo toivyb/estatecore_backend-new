@@ -31,7 +31,7 @@ from models import (
     Lease,
     PaymentRecord,
 )
-from decorators import get_current_user, ADMIN_ROLES
+from decorators import org_scope, get_current_user, ADMIN_ROLES
 
 dashboard_bp = Blueprint("dashboard", __name__)
 
@@ -40,9 +40,8 @@ def _scoped_prop_ids(user):
     """Return a list of property IDs the caller is allowed to see, or None = all."""
     if user.role == "super_admin":
         return None          # no filter
-    if not user.org_id:
-        return []            # unassigned admin sees nothing
-    return [p.id for p in Property.query.filter_by(org_id=user.org_id).all()]
+    from decorators import visible_property_ids
+    return visible_property_ids(user)
 
 
 def _metrics_for_user(user):
@@ -75,10 +74,7 @@ def _metrics_for_user(user):
         if user.role == "super_admin":
             total_tenants = User.query.filter_by(role="tenant").count()
         else:
-            total_tenants = (
-                User.query.filter_by(role="tenant", org_id=user.org_id).count()
-                if user.org_id else 0
-            )
+            total_tenants = org_scope(User.query.filter_by(role="tenant"), User, user).count()
 
         # --- Invoices ---
         if prop_ids is None:

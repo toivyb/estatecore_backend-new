@@ -91,6 +91,9 @@ def create_lease():
     # Verify tenant + property belong to same org
     tenant = User.query.get(data["tenant_id"])
     prop   = Property.query.get(data["property_id"])
+    from decorators import visible_property_ids
+    if user.role != "super_admin" and data["property_id"] not in visible_property_ids(user):
+        return jsonify({"error": "Property not in your organisation"}), 403
     if user.role != "super_admin":
         if not tenant or tenant.org_id != user.org_id:
             return jsonify({"error": "Tenant not in your organisation"}), 403

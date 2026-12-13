@@ -16,6 +16,10 @@ class User(db.Model):
     # super_admin may have org_id=None (platform-level access).
     org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    is_active = db.Column(db.Boolean, default=True, server_default=db.true())   # False = login blocked, history kept
+    # Managers/admins: True = every property in the organisation; False = only rows in UserProperty.
+    all_properties = db.Column(db.Boolean, default=True, server_default=db.true())
+    phone = db.Column(db.String(40), nullable=True)
 
     def set_password(self, password: str) -> None:
         self.password_hash = generate_password_hash(password)
@@ -207,6 +211,24 @@ class MaintenanceRequest(db.Model):
     assigned_staff = db.relationship("MaintenanceStaff", foreign_keys=[assigned_staff_id])
 
 
+class UserProperty(db.Model):
+    """Which properties a restricted manager/admin/maintenance login may see."""
+    __tablename__ = "user_property"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    __table_args__ = (db.UniqueConstraint("user_id", "property_id", name="uq_user_property"),)
+
+
+class OrgSettings(db.Model):
+    """Per-organisation settings (email server, WhatsApp). Secrets live encrypted in data_encrypted."""
+    __tablename__ = "org_settings"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), unique=True, nullable=False)
+    data_encrypted = db.Column(db.Text)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class MaintenanceStaff(db.Model):
     """A repair person (plumber, electrician...). Contacted by email when a matching issue comes in."""
     __tablename__ = "maintenance_staff"
@@ -216,6 +238,7 @@ class MaintenanceStaff(db.Model):
     email = db.Column(db.String(255), nullable=False)
     phone = db.Column(db.String(40))
     trade = db.Column(db.String(32), nullable=False, default="general")
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)   # their login, if they have one
     is_active = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 

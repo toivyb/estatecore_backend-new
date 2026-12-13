@@ -36,11 +36,22 @@ def normalize_category(value, title="", description=""):
     return v if v in TRADES else detect_category(title, description)
 
 
-def pick_staff(org_id, category):
+def _covers(staff, property_id):
+    """Staff with a login limited to certain properties only get jobs at those properties."""
+    if property_id is None or not staff.user_id:
+        return True
+    from models import User
+    from decorators import allowed_property_ids
+    u = User.query.get(staff.user_id)
+    allowed = allowed_property_ids(u) if u else None
+    return allowed is None or property_id in allowed
+
+
+def pick_staff(org_id, category, property_id=None):
     """Active staff of this trade (then 'general') with the fewest unfinished jobs; None if nobody fits."""
     from models import MaintenanceRequest, MaintenanceStaff
     for trade in (category, "general"):
-        pool = MaintenanceStaff.query.filter_by(org_id=org_id, trade=trade, is_active=True).all()
+        pool = [x for x in MaintenanceStaff.query.filter_by(org_id=org_id, trade=trade, is_active=True).all() if _covers(x, property_id)]
         if pool:
             def load(s):
                 return MaintenanceRequest.query.filter(MaintenanceRequest.assigned_staff_id == s.id,
@@ -57,7 +68,14 @@ def _email_staff(staff, req, tenant, prop, unit):
             f"{(', unit ' + str(unit)) if unit else ''}\n"
             f"Resident: {tenant.name if tenant else ''}{(' (' + tenant.email + ')') if tenant and tenant.email else ''}\n"
             f"Request #: {req.id}\n\nPlease contact the property manager once you have scheduled it.\n")
-    return send_mail(staff.email, f"[EstateCore] New {req.category} issue: {req.title}", body)
+    sent = send_mail(staff.email, f"[EstateCore] New {req.category} issue: {req.title}", body, org_id=staff.org_id)
+    if staff.phone:
+        from whatsapp import send_whatsapp, whatsapp_configured
+        if whatsapp_configured(staff.org_id):
+            wa = (f"New {req.category} issue #{req.id}: {req.title}. {prop.name if prop else ''}"
+                  f"{(' unit ' + str(unit)) if unit else ''}. Resident: {tenant.name if tenant else ''}.")
+            sent = send_whatsapp(staff.org_id, staff.phone, wa)[0] or sent
+    return sent
 
 
 def _notify_admins(org_id, req, text):
@@ -76,7 +94,7 @@ def dispatch(req, org_id):
     prop = Property.query.get(req.property_id)
     lease = Lease.query.filter_by(tenant_id=req.tenant_id, property_id=req.property_id, is_active=True).first()
     req.category = normalize_category(req.category, req.title, req.description)
-    staff = pick_staff(org_id, req.category)
+    staff = pick_staff(org_id, req.category, req.property_id)
     if not staff:
         _notify_admins(org_id, req, f"New {req.category} issue '{req.title}' has nobody to go to. Add a {req.category} person under Maintenance > Staff.")
         return {"category": req.category, "assigned_to": None, "emailed": False}

@@ -1,5 +1,6 @@
 // mobile/screens/TenantDetailScreen.js
 import React, { useEffect, useState } from 'react';
+import { tc } from '../theme';
 import {
   View, Text, StyleSheet, ScrollView, Alert,
   ActivityIndicator, TouchableOpacity, TextInput, Modal,
@@ -57,7 +58,7 @@ export default function TenantDetailScreen({ route, navigation }) {
     </View>
   );
 
-  if (loading) return <ActivityIndicator color="#4f8ef7" style={{ flex: 1, backgroundColor: '#0f1117' }} size="large" />;
+  if (loading) return <ActivityIndicator color="#4f8ef7" style={{ flex: 1, backgroundColor: tc('#0f1117') }} size="large" />;
 
   return (
     <>
@@ -160,14 +161,14 @@ export default function TenantDetailScreen({ route, navigation }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0f1117' },
+  container: { flex: 1, backgroundColor: tc('#0f1117') },
   section: {
     backgroundColor: '#13161f', borderRadius: 12, margin: 16,
     padding: 16, borderWidth: 1, borderColor: '#1e2130',
   },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   sectionTitle: { fontSize: 13, fontWeight: '700', color: '#4f8ef7', textTransform: 'uppercase', letterSpacing: 0.8 },
-  addBtn: { backgroundColor: '#1e3a5f', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 },
+  addBtn: { backgroundColor: tc('#1e3a5f'), borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 },
   addBtnText: { color: '#4f8ef7', fontSize: 13, fontWeight: '600' },
   row: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#1a1d27' },
   rowLabel: { fontSize: 14, color: '#64748b' },
