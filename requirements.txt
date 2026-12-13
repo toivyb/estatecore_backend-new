@@ -50,3 +50,4 @@ tzdata
 
 # ── Optional object storage (set S3_BUCKET) ───────────────────────────────────
 boto3==1.35.36
+cryptography>=42

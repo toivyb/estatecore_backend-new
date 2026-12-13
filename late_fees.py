@@ -37,8 +37,11 @@ def apply_late_fees(app=None):
             .all()
         )
 
+        from integrations_routes import is_shadow
         charged = 0
         for inv in overdue:
+            if is_shadow(inv.org_id):      # another platform bills this org: never add fees on top
+                continue
             already = LateFeeCharge.query.filter_by(invoice_id=inv.id).first()
             if already:
                 continue

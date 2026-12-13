@@ -62,6 +62,8 @@ Run jobs on ONE host only if you scale out. `REDIS_URL` is required in productio
 Photos: set `S3_BUCKET` (+ `S3_ENDPOINT_URL` for R2/B2, and AWS credentials) so uploads persist; otherwise they go to `UPLOAD_FOLDER` on local disk.
 Email (password reset): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`, and `APP_URL` for the link. Five failed logins lock an account for 15 minutes.
 
+Side by side with another platform (Rent Manager, AppFolio, ...): see `docs/INTEGRATIONS.md` (shadow mode + read-only mirror via CSV or API).
+
 Mobile: set `EXPO_PUBLIC_API_URL` (see `mobile/.env.example`) before `expo start`/build — there is no default URL.
 Recommended: `REDIS_URL` (shared rate limits), `UPLOAD_FOLDER` + `UPLOAD_BASE_URL` (persistent storage for photos),
 `ML_MODEL_DIR` (persistent volume for trained models), `CAMERA_TZ` (default `America/New_York`),

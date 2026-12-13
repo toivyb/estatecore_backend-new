@@ -1,0 +1,213 @@
+import io
+import json
+from datetime import date, timedelta
+
+import pytest
+
+ROLL = b"""Property,Unit,Tenant,Email,Rent,Deposit,Lease From,Lease To,Property Address
+Maple Court,1A,Jane Doe,jane@example.com,"$1,200.00",1200,01/01/2026,12/31/2026,1 Maple St
+Maple Court,1B,Vacant,,,,,,1 Maple St
+Maple Court,2A,Bob Roe,,950,950,03/15/2026,03/14/2027,1 Maple St
+Oak Flats,5,Ann Poe,ann@example.com,(0),,2025-06-01,,9 Oak Ave
+"""
+
+
+def _post(client, headers, path, data, name="roll.csv", **form):
+    return client.post(path, headers=headers, content_type="multipart/form-data",
+                       data={"file": (io.BytesIO(data), name), **form})
+
+
+def test_rent_roll_import_creates_everything_and_is_idempotent(client, auth, world):
+    import models as M
+    r = _post(client, auth.adminA, "/integrations/import/rent-roll", ROLL, source="appfolio")
+    assert r.status_code == 200, r.get_data(as_text=True)
+    ent = r.get_json()["entities"]
+    assert ent["properties"]["created"] == 2 and ent["tenants"]["created"] == 3 and ent["leases"]["created"] == 3
+    org = world["A"]["org"]
+    maple = M.Property.query.filter_by(org_id=org, name="Maple Court").one()
+    assert maple.units == 3 and maple.address == "1 Maple St"
+    jane = M.User.query.filter_by(email="jane@example.com").one()
+    lease = M.Lease.query.filter_by(tenant_id=jane.id).one()
+    assert lease.monthly_rent == 1200.0 and lease.start_date == date(2026, 1, 1) and lease.org_id == org
+    bob = M.User.query.filter_by(name="Bob Roe").one()
+    assert bob.email.endswith("@imported.invalid") and bob.password_hash is None        # cannot log in
+    again = _post(client, auth.adminA, "/integrations/import/rent-roll", ROLL, source="appfolio").get_json()["entities"]
+    assert again["properties"]["created"] == 0 and again["tenants"]["created"] == 0 and again["leases"]["created"] == 0
+    assert again["leases"]["updated"] == 3
+    assert M.Property.query.filter_by(org_id=org).count() == 3                          # 2 imported + the fixture's
+
+
+def test_changed_rent_in_next_export_updates_not_duplicates(client, auth, world):
+    import models as M
+    _post(client, auth.adminA, "/integrations/import/rent-roll", ROLL)
+    _post(client, auth.adminA, "/integrations/import/rent-roll", ROLL.replace(b'"$1,200.00"', b"1300"))
+    jane = M.User.query.filter_by(email="jane@example.com").one()
+    leases = M.Lease.query.filter_by(tenant_id=jane.id).all()
+    assert len(leases) == 1 and leases[0].monthly_rent == 1300.0
+
+
+def test_dry_run_writes_nothing(client, auth, world):
+    import models as M
+    before = M.Property.query.count()
+    r = _post(client, auth.adminA, "/integrations/import/rent-roll", ROLL, dry_run="true")
+    assert r.get_json()["dry_run"] is True and r.get_json()["entities"]["properties"]["created"] == 2
+    assert M.Property.query.count() == before and M.ExternalRef.query.count() == 0
+
+
+def test_import_is_org_scoped_and_admin_only(client, auth, world):
+    import models as M
+    assert _post(client, auth.tenantA, "/integrations/import/rent-roll", ROLL).status_code == 403
+    _post(client, auth.adminA, "/integrations/import/rent-roll", ROLL)
+    _post(client, auth.adminB, "/integrations/import/rent-roll", ROLL)                    # same file, other landlord
+    a = M.Property.query.filter_by(org_id=world["A"]["org"], name="Maple Court").count()
+    b = M.Property.query.filter_by(org_id=world["B"]["org"], name="Maple Court").count()
+    assert (a, b) == (1, 1)
+    # the other org's tenant email already exists -> imported without stealing the account
+    assert M.User.query.filter_by(email="jane@example.com").count() == 1
+
+
+def test_entity_csvs_with_other_platforms_headers(client, auth, world):
+    import models as M
+    _post(client, auth.adminA, "/integrations/import/rent-roll", ROLL)
+    jane = M.User.query.filter_by(email="jane@example.com").one()
+    ids = _post(client, auth.adminA, "/integrations/import/tenants",
+                b"Tenant ID,Resident Name,Email Address\nT-9,Carl Kay,carl@example.com\n").get_json()
+    assert ids["entities"]["tenants"]["created"] == 1
+    inv = (b"Charge ID,Tenant ID,Property ID,Amount,Due Date,Status\n"
+           b"C1,T-9,mapl,$1200.00,2026-11-01,Paid\nC2,T-9,mapl,1200,2026-12-01,Unpaid\n")
+    # property id "mapl" does not exist -> both rows are skipped with a clear reason, nothing half-written
+    out = _post(client, auth.adminA, "/integrations/import/invoices", inv).get_json()
+    assert out["entities"]["invoices"]["skipped"] == 2 and "unknown" in out["errors"][0] or "property" in out["errors"][0]
+    # the same file with the real derived property id imports cleanly
+    out = _post(client, auth.adminA, "/integrations/import/invoices", inv.replace(b"mapl", b"maplecourt")).get_json()
+    assert out["entities"]["invoices"]["created"] == 2
+    c = M.User.query.filter_by(email="carl@example.com").one()
+    invs = M.RentInvoice.query.filter_by(tenant_id=c.id).order_by(M.RentInvoice.due_date).all()
+    assert [i.is_paid for i in invs] == [True, False] and invs[0].amount_due == 1200.0
+    pay = b"Payment ID,Tenant ID,Charge ID,Amount,Payment Date,Method\nP1,T-9,C1,1200,2026-11-02,ACH\n"
+    p = _post(client, auth.adminA, "/integrations/import/payments", pay).get_json()
+    assert p["entities"]["payments"]["created"] == 1
+
+
+def test_bad_rows_do_not_abort_the_batch(client, auth, world):
+    r = _post(client, auth.adminA, "/integrations/import/properties",
+              b"Property ID,Property Name,Address\nP1,Good Place,1 St\nP2,,2 St\n").get_json()
+    assert r["entities"]["properties"]["created"] == 1 and r["entities"]["properties"]["skipped"] == 1
+
+
+# ── API connections ──────────────────────────────────────────────────────────
+class _Resp:
+    def __init__(self, body, status=200):
+        self._b, self.status_code, self.text = body, status, json.dumps(body)
+
+    def json(self):
+        return self._b
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(f"{self.status_code} error")
+
+
+@pytest.fixture()
+def fake_rm(monkeypatch):
+    calls = []
+
+    def post(self, url, **kw):
+        calls.append(("POST", url, kw.get("json")))
+        return _Resp("tok-123")
+
+    def get(self, url, **kw):
+        calls.append(("GET", url, kw.get("params"), self.headers.get("X-RM12Api-ApiToken")))
+        page = kw["params"]["pagenumber"]
+        if url.endswith("/Properties"):
+            return _Resp([{"PropertyID": 1, "Name": "RM Tower", "Address1": "5 Main", "UnitCount": 12}] if page == 1 else [])
+        if url.endswith("/Tenants"):
+            return _Resp([{"TenantID": 77, "Name": "Rita Mae", "Email": "rita@example.com"}] if page == 1 else [])
+        return _Resp([])
+
+    import requests
+    monkeypatch.setattr(requests.Session, "post", post)
+    monkeypatch.setattr(requests.Session, "get", get)
+    return calls
+
+
+CFG = {"company": "acme", "username": "api-ro", "password": "s3cret-pass", "location_id": 1}
+
+
+def test_connect_encrypts_credentials_and_syncs_rent_manager(client, auth, world, fake_rm, monkeypatch):
+    import models as M
+    monkeypatch.setattr("integrations.rest_adapter.PRESETS", {**__import__("integrations.rest_adapter", fromlist=["x"]).PRESETS})
+    r = client.post("/integrations/connect", headers=auth.adminA, json={"provider": "rentmanager", "config": CFG})
+    assert r.status_code == 201
+    cid = r.get_json()["id"]
+    raw = M.IntegrationConnection.query.get(cid).config_encrypted
+    assert "s3cret-pass" not in raw and "acme" not in raw                                  # encrypted at rest
+    assert "s3cret" not in json.dumps(client.get("/integrations", headers=auth.adminA).get_json())
+    t = client.post(f"/integrations/{cid}/test", headers=auth.adminA).get_json()
+    assert t["ok"] and t["counts"] == {"properties": 1, "tenants": 1}
+    s = client.post(f"/integrations/{cid}/sync", headers=auth.adminA)
+    assert s.status_code == 200 and s.get_json()["entities"]["properties"]["created"] == 1
+    assert M.Property.query.filter_by(name="RM Tower", org_id=world["A"]["org"]).one().units == 12
+    assert M.User.query.filter_by(email="rita@example.com", org_id=world["A"]["org"]).one()
+    assert ("POST", "https://acme.api.rentmanager.com/Authentication/AuthorizeUser",
+            {"Username": "api-ro", "Password": "s3cret-pass", "LocationID": 1}) in fake_rm
+    assert any(c[0] == "GET" and c[3] == "tok-123" for c in fake_rm)                       # token sent on every read
+    client.post(f"/integrations/{cid}/sync", headers=auth.adminA)
+    assert M.Property.query.filter_by(name="RM Tower").count() == 1                         # no duplicates
+    assert client.get(f"/integrations/runs", headers=auth.adminA).get_json()[0]["ok"] is True
+    assert client.post(f"/integrations/{cid}/sync", headers=auth.adminB).status_code == 404  # other org's connection
+
+
+def test_connect_validation_and_failed_sync_is_reported_safely(client, auth, world, monkeypatch):
+    assert client.post("/integrations/connect", headers=auth.adminA, json={"provider": "nope", "config": {}}).status_code == 400
+    assert client.post("/integrations/connect", headers=auth.adminA, json={"provider": "rentmanager", "config": {"company": "x"}}).status_code == 400
+    assert client.post("/integrations/connect", headers=auth.tenantA, json={"provider": "rest", "config": {}}).status_code == 403
+    plain = client.post("/integrations/connect", headers=auth.adminA,
+                        json={"provider": "rest", "config": {"base_url": "http://insecure.example.com", "resources": {"x": {}}}})
+    assert plain.status_code == 400                                                         # https only
+    import requests
+    def boom(self, url, **kw):
+        raise requests.ConnectionError("password=s3cret-pass could not connect")
+    monkeypatch.setattr(requests.Session, "post", boom)
+    cid = client.post("/integrations/connect", headers=auth.adminA, json={"provider": "rentmanager", "config": CFG}).get_json()["id"]
+    r = client.post(f"/integrations/{cid}/sync", headers=auth.adminA)
+    assert r.status_code == 502
+    status = client.get("/integrations", headers=auth.adminA).get_json()["connections"][0]
+    assert status["last_status"] == "error"
+
+
+# ── shadow mode ──────────────────────────────────────────────────────────────
+def test_shadow_mode_blocks_every_money_action_and_late_fees(client, auth, world, app, monkeypatch):
+    import models as M
+    from extensions import db
+    from late_fees import apply_late_fees
+    import stripe
+    assert client.put("/integrations/mode", headers=auth.adminA, json={"mode": "bogus"}).status_code == 400
+    assert client.put("/integrations/mode", headers=auth.tenantA, json={"mode": "shadow"}).status_code == 403
+    assert client.put("/integrations/mode", headers=auth.adminA, json={"mode": "shadow"}).get_json()["mode"] == "shadow"
+    inv = world["A"]["inv"]
+    M.RentInvoice.query.get(inv).due_date = date.today() - timedelta(days=30)
+    M.RentInvoice.query.filter_by(org_id=world["B"]["org"]).update({"due_date": date.today() - timedelta(days=30)})
+    db.session.commit()
+    apply_late_fees(app)
+    assert M.LateFeeCharge.query.filter_by(invoice_id=inv).count() == 0                     # shadow org: no fees
+    assert M.LateFeeCharge.query.filter_by(invoice_id=world["B"]["inv"]).count() == 1       # primary org still billed
+    monkeypatch.setattr(stripe, "api_key", "sk_test_x")
+    for code, resp in (
+        ("checkout", client.post("/payments/create-checkout-session", headers=auth.tenantA, json={"invoice_id": inv})),
+        ("cash", client.post("/payments/record-cash", headers=auth.adminA, json={"invoice_id": inv, "amount_paid": 5})),
+        ("tenantpay", client.post(f"/tenants/{world['A']['tenant']}/payments", headers=auth.adminA, json={"amount": 5})),
+        ("newinvoice", client.post("/invoices", headers=auth.adminA, json={"tenant_id": world["A"]["tenant"],
+                                   "property_id": world["A"]["prop"], "amount_due": 5, "due_date": "2027-01-01"})),
+    ):
+        assert resp.status_code == 409 and resp.get_json()["code"] == "SHADOW_MODE", code
+    assert client.get("/tenants", headers=auth.adminA).status_code == 200                    # read side unaffected
+    client.put("/integrations/mode", headers=auth.adminA, json={"mode": "primary"})
+    assert client.post("/payments/record-cash", headers=auth.adminA, json={"invoice_id": inv, "amount_paid": 5}).status_code == 200
+
+
+def test_providers_listing_and_unverified_note(client, auth, world):
+    p = client.get("/integrations/providers", headers=auth.adminA).get_json()
+    assert {"rentmanager", "appfolio", "rest", "csv"} <= set(p)
+    assert "partner" in p["appfolio"]["help"].lower()

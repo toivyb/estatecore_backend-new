@@ -125,6 +125,9 @@ class Organization(db.Model):
     stripe_account_id = db.Column(db.String(64), unique=True, nullable=True)
     stripe_charges_enabled = db.Column(db.Boolean, default=False)
     stripe_details_submitted = db.Column(db.Boolean, default=False)
+    # 'primary' = EstateCore runs the business. 'shadow' = another platform stays the system of record:
+    # EstateCore mirrors it read-only and never charges, bills, applies late fees or records payments.
+    operating_mode = db.Column(db.String(10), default="primary", server_default="primary")
 
 
 class LoginAttempt(db.Model):
@@ -426,3 +429,43 @@ class CameraEvent(db.Model):
     reviewed_by  = db.Column(db.Integer, db.ForeignKey("user.id"))
     dedupe_key   = db.Column(db.String(120))
     __table_args__ = (db.UniqueConstraint("connector_id", "dedupe_key", name="uq_camera_event_dedupe"),)
+
+
+class IntegrationConnection(db.Model):
+    """A link from one organization to an external platform whose data we mirror (read-only)."""
+    __tablename__ = "integration_connection"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=False, index=True)
+    provider = db.Column(db.String(40), nullable=False)          # rentmanager | appfolio | rest | csv
+    label = db.Column(db.String(120))
+    config_encrypted = db.Column(db.Text)                        # Fernet-encrypted JSON (credentials, base url, field maps)
+    enabled = db.Column(db.Boolean, default=True)
+    sync_minutes = db.Column(db.Integer, default=60)
+    last_sync_at = db.Column(db.DateTime)
+    last_status = db.Column(db.String(20))                       # ok | error
+    last_error = db.Column(db.String(500))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class ExternalRef(db.Model):
+    """Maps an external platform's record id to our local row, so re-syncs update instead of duplicating."""
+    __tablename__ = "external_ref"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=False)
+    provider = db.Column(db.String(40), nullable=False)
+    entity = db.Column(db.String(20), nullable=False)
+    external_id = db.Column(db.String(120), nullable=False)
+    local_id = db.Column(db.Integer, nullable=False)
+    __table_args__ = (db.UniqueConstraint("org_id", "provider", "entity", "external_id", name="uq_external_ref"),)
+
+
+class SyncRun(db.Model):
+    __tablename__ = "sync_run"
+    id = db.Column(db.Integer, primary_key=True)
+    connection_id = db.Column(db.Integer, db.ForeignKey("integration_connection.id"), nullable=True, index=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=False, index=True)
+    provider = db.Column(db.String(40))
+    source = db.Column(db.String(20))                            # api | csv
+    started_at = db.Column(db.DateTime, default=datetime.utcnow)
+    ok = db.Column(db.Boolean, default=False)
+    summary = db.Column(db.Text)                                 # JSON stats / error text

@@ -174,6 +174,11 @@ def pay_invoice(invoice_id):
     fee_total = sum(f.amount for f in fees)
     total_due = invoice.amount_due + fee_total
 
+    from integrations_routes import shadow_block
+    blocked = shadow_block(tenant.org_id, "Paying through EstateCore")
+    if blocked:
+        return blocked
+
     amount = data.get("amount")
     if amount is None:
         # Caller omitted amount — tell them what they owe

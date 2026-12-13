@@ -228,6 +228,9 @@ def _register_blueprints(app):
     from camera_routes import camera_bp
     app.register_blueprint(camera_bp)
 
+    from integrations_routes import integrations_bp
+    app.register_blueprint(integrations_bp)
+
     # Dashboard metrics (mobile dashboard screen)
     from dashboard_routes import dashboard_bp
     app.register_blueprint(dashboard_bp)

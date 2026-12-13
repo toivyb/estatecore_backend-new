@@ -127,6 +127,11 @@ def create_checkout_session():
         if caller.role != "super_admin" and (not caller.org_id or invoice.org_id != caller.org_id):
             return jsonify({"error": "Invoice not found"}), 404
 
+    from integrations_routes import shadow_block
+    blocked = shadow_block(invoice.org_id, "Online payment")
+    if blocked:
+        return blocked
+
     # The money must go to the landlord. No connected, charge-enabled account => no checkout at all.
     from models import Organization
     org = Organization.query.get(invoice.org_id) if invoice.org_id else None
@@ -394,6 +399,10 @@ def record_cash_payment():
     invoice = org_scope(RentInvoice.query, RentInvoice, caller).filter_by(id=invoice_id).first()
     if not invoice:
         return jsonify({"error": "Invoice not found"}), 404
+    from integrations_routes import shadow_block
+    blocked = shadow_block(invoice.org_id, "Recording payments")
+    if blocked:
+        return blocked
     if invoice.is_paid:
         return jsonify({"error": "Invoice is already paid"}), 409
 

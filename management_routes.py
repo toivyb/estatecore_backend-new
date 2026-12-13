@@ -344,6 +344,10 @@ def tenant_record_payment(tid):
     from payments.stripe_routes import apply_offline_payment
     user = get_current_user()
     org_scope(User.query.filter_by(role="tenant"), User, user).filter_by(id=tid).first_or_404()
+    from integrations_routes import shadow_block
+    blocked = shadow_block(user.org_id, "Recording payments")
+    if blocked:
+        return blocked
     data = request.get_json() or {}
     try:
         amount = round(float(data.get("amount", data.get("amount_paid"))), 2)
@@ -668,6 +672,11 @@ def create_invoice():
     prop = Property.query.get(property_id)
     if not prop or (user.role != "super_admin" and prop.org_id != user.org_id):
         return jsonify({"error": "Property not found in your organisation"}), 404
+
+    from integrations_routes import shadow_block
+    blocked = shadow_block(user.org_id, "Creating invoices")
+    if blocked:
+        return blocked
 
     inv = RentInvoice(
         tenant_id   = tenant_id,

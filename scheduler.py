@@ -60,6 +60,8 @@ def schedule_jobs(app=None):
 
     if app is not None:
         scheduler.add_job(_offline_sweep, "interval", minutes=5)
+        from integrations_routes import sync_due_connections
+        scheduler.add_job(lambda: sync_due_connections(app), "interval", minutes=15)   # each connection has its own interval
 
     scheduler.start()
     print("ML scheduler started: models retrain every 30 days (only saved if they beat a baseline).")
