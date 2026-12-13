@@ -21,7 +21,7 @@ from flask_jwt_extended import jwt_required
 
 from extensions import db
 from models import (
-    User, Property, Lease, RentInvoice, MaintenanceRequest, Notification,
+    User, Property, Unit, Lease, RentInvoice, MaintenanceRequest, Notification,
 )
 from uploads import signed_url, is_internal
 from sqlalchemy.exc import IntegrityError
@@ -84,13 +84,24 @@ def create_property():
     if not name:
         return jsonify({"error": "name is required"}), 400
 
+    try:
+        count = max(0, min(int(data.get("units", 1) or 0), 500))
+        default_rent = float(data.get("monthly_rent") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "units must be a number and monthly_rent a number"}), 400
+    if default_rent < 0:
+        return jsonify({"error": "monthly_rent can't be negative"}), 400
+    org = ensure_org(user)
     prop = Property(
         name    = name,
         address = data.get("address", "").strip() or None,
-        units   = int(data.get("units", 1)),
-        org_id  = ensure_org(user),
+        units   = count,
+        org_id  = org,
     )
     db.session.add(prop)
+    db.session.flush()
+    for n in range(1, count + 1):            # units "1".."N", each starting at the default rent
+        db.session.add(Unit(org_id=org, property_id=prop.id, unit_number=str(n), monthly_rent=default_rent))
     db.session.commit()
     return jsonify(_property_dict(prop)), 201
 
@@ -124,6 +135,7 @@ def delete_property(pid):
         return jsonify({"error": "This property has leases, invoices or requests on record, so it can't be deleted. End its leases instead.",
                         "code": "HAS_HISTORY"}), 409
     try:
+        Unit.query.filter_by(property_id=prop.id).delete()      # its (vacant, history-free) units go with it
         db.session.delete(prop)
         db.session.commit()
     except IntegrityError:
@@ -141,11 +153,17 @@ def _has_history(model, obj_id):
 
 
 def _property_dict(p):
+    units = Unit.query.filter_by(property_id=p.id).all()
+    occupied = {l.unit_number for l in Lease.query.filter_by(property_id=p.id, is_active=True).all()}
+    rents = [u.monthly_rent for u in units]
     return {
         "id":         p.id,
         "name":       p.name,
         "address":    p.address,
-        "units":      p.units,
+        "units":      len(units) if units else p.units,
+        "occupied_units": len([u for u in units if u.unit_number in occupied]),
+        "min_rent":   min(rents) if rents else None,
+        "max_rent":   max(rents) if rents else None,
         "org_id":     p.org_id,
         "created_at": p.created_at.isoformat(),
     }
@@ -192,39 +210,6 @@ def property_financials(pid):
         "outstanding": float(outstanding),
         "expenses":    0.0,   # no expense tracking model yet
     })
-
-
-@mgmt_bp.route("/properties/<int:pid>/units", methods=["GET"])
-@jwt_required()
-@admin_required
-def property_units(pid):
-    """
-    GET /properties/<id>/units
-    Returns list of unit objects derived from active leases for this property.
-    """
-    user = get_current_user()
-    org_scope(Property.query, Property, user).filter_by(id=pid).first_or_404()
-
-    leases = Lease.query.filter_by(property_id=pid).all()
-    occupied_units = {l.unit_number for l in leases if l.is_active}
-
-    # Build a list from leases; if no leases, return empty list
-    seen = set()
-    units = []
-    for l in leases:
-        key = l.unit_number or str(l.id)
-        if key in seen:
-            continue
-        seen.add(key)
-        units.append({
-            "unit_number": l.unit_number,
-            "occupied":    l.is_active,
-            "tenant_id":   l.tenant_id if l.is_active else None,
-            "monthly_rent": float(l.monthly_rent),
-            "lease_id":    l.id,
-        })
-
-    return jsonify(units)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -307,6 +292,18 @@ def create_tenant():
     )
     tenant.set_password(password)
     db.session.add(tenant)
+    db.session.flush()
+    unit_id = data.get("unit_id")
+    if unit_id:                                   # affiliate the tenant with a unit right away
+        from units_routes import assign_unit
+        unit = org_scope(Unit.query, Unit, user).filter_by(id=unit_id).first()
+        if not unit:
+            db.session.rollback()
+            return jsonify({"error": "Unit not found"}), 404
+        err = assign_unit(unit, tenant, user, data)
+        if err:
+            db.session.rollback()
+            return err
     db.session.commit()
     return jsonify(_tenant_dict(tenant)), 201
 
@@ -363,7 +360,13 @@ def delete_tenant(tid):
 
 
 def _tenant_dict(t):
+    lease = Lease.query.filter_by(tenant_id=t.id, is_active=True).first()
+    prop = Property.query.get(lease.property_id) if lease else None
     return {
+        "property_id":   lease.property_id if lease else None,
+        "property_name": prop.name if prop else None,
+        "unit_number":   lease.unit_number if lease else None,
+        "monthly_rent":  float(lease.monthly_rent) if lease else None,
         "id":         t.id,
         "name":       t.name,
         "email":      t.email,
@@ -669,6 +672,28 @@ def list_invoices():
 
     invs = q.order_by(RentInvoice.due_date.desc()).limit(200).all()
     return jsonify([_invoice_dict(i) for i in invs])
+
+
+@mgmt_bp.route("/invoices/generate", methods=["POST"])
+@jwt_required()
+@admin_required
+def generate_invoices():
+    """POST /invoices/generate {month?: "YYYY-MM"}  Bill every active lease in your organisation for that month."""
+    user = get_current_user()
+    from billing import generate_monthly_invoices
+    from integrations_routes import shadow_block
+    org = ensure_org(user)
+    blocked = shadow_block(org, "Creating invoices")
+    if blocked:
+        return blocked
+    month = None
+    raw = (request.get_json(silent=True) or {}).get("month")
+    if raw:
+        try:
+            month = datetime.strptime(raw, "%Y-%m").date()
+        except ValueError:
+            return jsonify({"error": "month must be YYYY-MM"}), 400
+    return jsonify(generate_monthly_invoices(month=month, org_id=org))
 
 
 @mgmt_bp.route("/invoices", methods=["POST"])

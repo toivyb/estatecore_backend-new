@@ -41,6 +41,18 @@ export const propertyService = {
 };
 
 // ══════════════════════════════════════════════
+// UNIT SERVICE  (rentable units inside a property, each with its own rent)
+// ══════════════════════════════════════════════
+export const unitService = {
+  list:     (propertyId)   => apiClient.get(`/properties/${propertyId}/units`),
+  add:      (propertyId, d) => apiClient.post(`/properties/${propertyId}/units`, d),
+  update:   (id, d)        => apiClient.put(`/units/${id}`, d),
+  remove:   (id)           => apiClient.delete(`/units/${id}`),
+  assign:   (id, d)        => apiClient.post(`/units/${id}/assign`, d),
+  unassign: (id)           => apiClient.post(`/units/${id}/unassign`, {}),
+};
+
+// ══════════════════════════════════════════════
 // TENANT SERVICE
 // ══════════════════════════════════════════════
 export const tenantService = {
@@ -188,4 +200,32 @@ export const securityService = {
   },
   review:  (id, status)     => apiClient.patch(`/camera/events/${id}`, { status }),
   cameras: ()               => apiClient.get('/camera/cameras'),
+  addCamera:    (d)         => apiClient.post('/camera/cameras', d),
+  updateCamera: (id, d)     => apiClient.patch(`/camera/cameras/${id}`, d),
+  removeCamera: (id)        => apiClient.delete(`/camera/cameras/${id}`),
+  connectors:   ()          => apiClient.get('/camera/connectors'),
+  addConnector: (d)         => apiClient.post('/camera/connectors', d),
+  revokeConnector: (id)     => apiClient.delete(`/camera/connectors/${id}`),
+};
+
+// Gates / door panels, each tied to a property
+export const gateService = {
+  list:   (propertyId) => apiClient.get(`/gates${propertyId ? `?property_id=${propertyId}` : ''}`),
+  create: (d)          => apiClient.post('/gates', d),
+  update: (id, d)      => apiClient.patch(`/gates/${id}`, d),
+  remove: (id)         => apiClient.delete(`/gates/${id}`),
+  unlock: (id)         => apiClient.post(`/gates/${id}/unlock`, {}),
+};
+
+// Plate lists + reads (LPR integration)
+export const plateService = {
+  forProperty: (pid)   => apiClient.get(`/properties/${pid}/plates`),
+  add:         (pid, d) => apiClient.post(`/properties/${pid}/plates`, d),
+  remove:      (id)    => apiClient.delete(`/plates/${id}`),
+  reads:       (pid)   => apiClient.get(`/lpr/reads?property_id=${pid}&limit=30`),
+};
+
+// Billing
+export const billingService = {
+  generate: (month)    => apiClient.post('/invoices/generate', month ? { month } : {}),
 };

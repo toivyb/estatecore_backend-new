@@ -297,6 +297,49 @@ def list_cameras():
                      "last_seen": c.last_seen.isoformat() + "Z" if c.last_seen else None} for c in q.all()])
 
 
+@camera_bp.route("/cameras", methods=["POST"])
+@jwt_required()
+@admin_required
+def add_camera():
+    """Add a camera to a property. Body: {property_id, name, location?, zone_type?}.
+    (Cameras reported by an on-site connector appear on their own; this is for adding/labelling one by hand.)"""
+    user = get_current_user()
+    data = request.get_json() or {}
+    prop = org_scope(Property.query, Property, user).filter_by(id=data.get("property_id")).first()
+    if not prop:
+        return jsonify({"error": "Choose a property for this camera"}), 400
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"error": "name is required"}), 400
+    zone = data.get("zone_type") or "general"
+    if zone not in ZONE_TYPES:
+        return jsonify({"error": f"zone_type must be one of {sorted(ZONE_TYPES)}"}), 400
+    ext = (data.get("external_id") or "").strip() or "manual-" + secrets.token_hex(4)
+    if Camera.query.filter_by(property_id=prop.id, external_id=ext).first():
+        return jsonify({"error": "A camera with that id already exists on this property"}), 409
+    c = Camera(org_id=prop.org_id, property_id=prop.id, external_id=ext[:120], name=name[:120],
+               location=(data.get("location") or "")[:200] or None, zone_type=zone, is_active=True)
+    db.session.add(c)
+    db.session.commit()
+    return jsonify({"id": c.id, "property_id": c.property_id, "name": c.name, "location": c.location,
+                    "zone_type": c.zone_type, "external_id": c.external_id}), 201
+
+
+@camera_bp.route("/cameras/<int:cid>", methods=["DELETE"])
+@jwt_required()
+@admin_required
+def delete_camera(cid):
+    """Removes the camera. Past events stay (they reference the property, not the camera row)."""
+    c = org_scope(Camera.query, Camera, get_current_user()).filter_by(id=cid).first() or abort(404)
+    if CameraEvent.query.filter_by(camera_id=c.id).first():
+        c.is_active = False                    # it has recorded events: switch off, keep the history intact
+        db.session.commit()
+        return jsonify({"msg": "Camera has recorded events, so it was switched off instead of deleted"})
+    db.session.delete(c)
+    db.session.commit()
+    return jsonify({"msg": "Camera deleted"})
+
+
 @camera_bp.route("/cameras/<int:cid>", methods=["PATCH"])
 @jwt_required()
 @admin_required

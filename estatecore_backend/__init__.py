@@ -221,6 +221,12 @@ def _register_blueprints(app):
     # Management CRUD: Properties, Tenants, Maintenance, Invoices
     from management_routes import mgmt_bp
     app.register_blueprint(mgmt_bp)
+    from units_routes import units_bp
+    app.register_blueprint(units_bp)
+    from gates_routes import gates_bp
+    app.register_blueprint(gates_bp)
+    from plates_routes import plates_bp
+    app.register_blueprint(plates_bp)
 
     # HOA module and camera event ingestion
     from hoa_routes import hoa_bp
@@ -253,6 +259,9 @@ def _register_blueprints(app):
             id="late_fees_daily",
             replace_existing=True,
         )
+        from billing import run_scheduled as _invoice_job
+        scheduler.add_job(func=lambda: _invoice_job(app), trigger="cron", hour=0, minute=30,
+                          id="monthly_invoices_daily", replace_existing=True)   # idempotent; runs before late fees
         if not scheduler.running:
             scheduler.start()
         app.logger.info("Late-fee scheduler started ✅")

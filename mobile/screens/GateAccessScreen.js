@@ -4,9 +4,10 @@ import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
-import { accessService } from '../api/services';
+import { accessService, gateService } from '../api/services';
+import ChoiceModal from '../components/ChoiceModal';
 
-export default function GateAccessScreen() {
+export default function GateAccessScreen({ navigation }) {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -14,6 +15,9 @@ export default function GateAccessScreen() {
   const [checking, setChecking] = useState(false);
   const [checkResult, setCheckResult] = useState(null);
   const [unlocking, setUnlocking] = useState(false);
+  const [gates, setGates] = useState([]);
+  const [pickGate, setPickGate] = useState(false);
+  useEffect(() => navigation.addListener('focus', () => { gateService.list().then(g => setGates(Array.isArray(g) ? g.filter(x => x.is_active) : [])).catch(() => {}); }), [navigation]);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -44,11 +48,17 @@ export default function GateAccessScreen() {
     }
   };
 
-  const manualUnlock = async () => {
+  const manualUnlock = async (gate) => {
+    if (!gate && gates.length > 1) { setPickGate(true); return; }
+    const target = gate || gates[0];
     setUnlocking(true);
     try {
-      await accessService.unlock();
-      Alert.alert('✓ Gate opened', 'Gate unlocked for 10 seconds');
+      if (!target) {
+        Alert.alert('No gate set up', 'Add a gate or door and its property first (Manage gates).');
+        return;
+      }
+      const r = await gateService.unlock(target.id);
+      Alert.alert(r.ok ? 'Done' : 'Problem', r.msg);
     } catch (err) {
       Alert.alert('Error', err.message);
     } finally {
@@ -58,21 +68,27 @@ export default function GateAccessScreen() {
 
   const renderLog = ({ item }) => (
     <View style={styles.logRow}>
-      <View style={[styles.dot, { backgroundColor: item.granted ? '#34d399' : '#f87171' }]} />
+      <View style={[styles.dot, { backgroundColor: /^(granted|manual unlock)/.test(item.status || '') && !/FAILED/.test(item.status) ? '#34d399' : '#f87171' }]} />
       <View style={styles.logInfo}>
-        <Text style={styles.logPlate}>{item.plate || '—'}</Text>
-        <Text style={styles.logTime}>{item.timestamp?.slice(0, 16).replace('T', ' ')}</Text>
+        <Text style={styles.logPlate}>{item.user || '—'}{item.door ? ` · ${item.door}` : ''}</Text>
+        <Text style={styles.logTime}>{item.time?.slice(0, 16)}</Text>
       </View>
-      <Text style={[styles.logStatus, { color: item.granted ? '#34d399' : '#f87171' }]}>
-        {item.granted ? 'Granted' : 'Denied'}
+      <Text style={[styles.logStatus, { color: /^(granted|manual unlock)/.test(item.status || '') && !/FAILED/.test(item.status) ? '#34d399' : '#f87171' }]}>
+        {item.status}
       </Text>
     </View>
   );
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
+      <View style={[styles.header, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
         <Text style={styles.headerTitle}>Gate Access</Text>
+        <TouchableOpacity onPress={() => navigation.navigate('Plates')} style={{ backgroundColor: '#1e3a5f', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, marginRight: 8 }}>
+          <Text style={{ color: '#93c5fd', fontWeight: '700' }}>Plates</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => navigation.navigate('Gates')} style={{ backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>Manage gates</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.controls}>
@@ -103,7 +119,7 @@ export default function GateAccessScreen() {
         )}
 
         {/* Manual unlock */}
-        <TouchableOpacity style={styles.unlockBtn} onPress={manualUnlock} disabled={unlocking}>
+        <TouchableOpacity style={styles.unlockBtn} onPress={() => manualUnlock()} disabled={unlocking}>
           {unlocking ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.unlockText}>🔓 Manual Gate Open</Text>}
         </TouchableOpacity>
       </View>
@@ -122,6 +138,13 @@ export default function GateAccessScreen() {
           ListEmptyComponent={<Text style={styles.empty}>No recent activity</Text>}
         />
       )}
+      <ChoiceModal
+        visible={pickGate}
+        title="Open which gate?"
+        items={gates.map(g => ({ key: String(g.id), label: g.name, sub: g.property_name }))}
+        onClose={() => setPickGate(false)}
+        onPick={(it) => { setPickGate(false); manualUnlock(gates.find(g => String(g.id) === it.key)); }}
+      />
     </View>
   );
 }

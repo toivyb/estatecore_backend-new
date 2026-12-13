@@ -66,10 +66,19 @@ def create_lease():
     user = _check_admin()
     data = request.get_json() or {}
 
+    from models import Unit
+    unit = None
+    if data.get("property_id") and data.get("unit_number"):
+        unit = Unit.query.filter_by(property_id=data["property_id"], unit_number=str(data["unit_number"])).first()
+        if unit and "monthly_rent" not in data:
+            data["monthly_rent"] = unit.monthly_rent          # price comes from the unit unless overridden
     required = ["tenant_id", "property_id", "monthly_rent", "start_date"]
     for f in required:
         if f not in data:
             return jsonify({"error": f"{f} required"}), 400
+    if unit and Lease.query.filter_by(property_id=unit.property_id, unit_number=unit.unit_number, is_active=True)\
+            .filter(Lease.tenant_id != data["tenant_id"]).first():
+        return jsonify({"error": "That unit is already occupied", "code": "UNIT_OCCUPIED"}), 409
 
     # Verify tenant + property belong to same org
     tenant = User.query.get(data["tenant_id"])

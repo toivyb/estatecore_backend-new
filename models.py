@@ -43,6 +43,26 @@ class Property(db.Model):
     maintenance_requests = db.relationship("MaintenanceRequest", backref="property", lazy=True)
 
 
+class Unit(db.Model):
+    """A rentable unit inside a property, with its own monthly rent.
+
+    Occupancy is derived from an active Lease whose (property_id, unit_number) matches.
+    """
+    __tablename__ = "unit"
+    __table_args__ = (db.UniqueConstraint("property_id", "unit_number", name="uq_unit_property_number"),)
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    unit_number = db.Column(db.String(32), nullable=False)
+    monthly_rent = db.Column(db.Float, nullable=False, default=0.0)
+    bedrooms = db.Column(db.Integer, nullable=True)
+    bathrooms = db.Column(db.Float, nullable=True)
+    sqft = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    property = db.relationship("Property", backref=db.backref("unit_rows", lazy=True))
+
+
 class RentRecord(db.Model):
     """Legacy model used by gate-access check (routes.py)."""
     __tablename__ = "rent_record"
@@ -65,7 +85,75 @@ class AccessLog(db.Model):
     door = db.Column(db.String(64))
     status = db.Column(db.String(64))
     org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    gate_id = db.Column(db.Integer, db.ForeignKey("gate.id", name="fk_access_log_gate"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id", name="fk_access_log_property"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class Gate(db.Model):
+    """An access-control point (gate/door) at a property.
+
+    controller_type: "manual" (EstateCore only records the decision) or "http" (EstateCore calls the
+    controller's unlock URL — relay board, Shelly, door controller bridge, etc.).
+    Each gate has its own device key (X-Gate-Key) so a camera/reader can only ever act for ITS property.
+    """
+    __tablename__ = "gate"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    controller_type = db.Column(db.String(20), nullable=False, default="manual")
+    config_encrypted = db.Column(db.Text)             # {url, method, headers, body} — encrypted at rest
+    auto_open = db.Column(db.Boolean, default=False)  # open the controller automatically when access is granted
+    key_hash = db.Column(db.String(64), nullable=False)
+    key_prefix = db.Column(db.String(12))
+    is_active = db.Column(db.Boolean, default=True)
+    last_seen = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class PlateEntry(db.Model):
+    """A plate EstateCore should treat specially at a property: allow (guest/vendor) or block (blacklist)."""
+    __tablename__ = "plate_entry"
+    __table_args__ = (db.UniqueConstraint("property_id", "plate", name="uq_plate_property"),)
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    plate = db.Column(db.String(20), nullable=False)          # normalised: A-Z0-9
+    label = db.Column(db.String(120))                          # "Plumber - Joe", "Banned: vandalism"
+    kind = db.Column(db.String(8), nullable=False, default="allow")   # allow | block
+    valid_until = db.Column(db.DateTime, nullable=True)       # None = no expiry
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class PlateRead(db.Model):
+    """Every plate an LPR camera/software reported, with what EstateCore decided."""
+    __tablename__ = "plate_read"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=True, index=True)
+    gate_id = db.Column(db.Integer, db.ForeignKey("gate.id"), nullable=True, index=True)
+    plate = db.Column(db.String(20), nullable=False, index=True)
+    confidence = db.Column(db.Float)
+    camera = db.Column(db.String(120))
+    image_url = db.Column(db.String(500))
+    decision = db.Column(db.String(10))                        # granted | denied
+    reason = db.Column(db.String(120))
+    opened = db.Column(db.Boolean)
+    read_at = db.Column(db.DateTime, default=datetime.utcnow, index=True)
+
+
+class GateCommand(db.Model):
+    """An unlock request waiting for an on-site connector to carry it out (e.g. a Hartmann panel on the client's LAN)."""
+    __tablename__ = "gate_command"
+    id = db.Column(db.Integer, primary_key=True)
+    gate_id = db.Column(db.Integer, db.ForeignKey("gate.id"), nullable=False, index=True)
+    action = db.Column(db.String(20), default="unlock")
+    status = db.Column(db.String(12), default="pending")   # pending -> sent -> done | failed | expired
+    requested_by = db.Column(db.String(120))
+    message = db.Column(db.String(300))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime)
 
 
 class RentInvoice(db.Model):

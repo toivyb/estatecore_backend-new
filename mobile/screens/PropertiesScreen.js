@@ -57,7 +57,12 @@ export default function PropertiesScreen({ navigation }) {
       </View>
       <Text style={styles.cardAddress} numberOfLines={1}>{item.address}</Text>
       <View style={styles.cardMeta}>
-        {item.units != null && <Text style={styles.metaText}>{item.units} units</Text>}
+        {item.units != null && <Text style={styles.metaText}>{item.occupied_units ?? 0}/{item.units} occupied</Text>}
+        {item.min_rent != null && (
+          <Text style={styles.metaText}>
+            {item.min_rent === item.max_rent ? `$${Number(item.min_rent).toLocaleString()}` : `$${Number(item.min_rent).toLocaleString()}–$${Number(item.max_rent).toLocaleString()}`}/mo
+          </Text>
+        )}
         {item.rent_amount != null && (
           <Text style={styles.metaText}>${Number(item.rent_amount).toLocaleString()}/mo</Text>
         )}
@@ -102,11 +107,12 @@ export default function PropertiesScreen({ navigation }) {
         fields={[
           { key: 'name', label: 'Name', placeholder: 'Maple Court', required: true },
           { key: 'address', label: 'Address', placeholder: '5 Oak St' },
-          { key: 'units', label: 'Number of units', placeholder: '1', keyboard: 'numeric' },
+          { key: 'units', label: 'Number of units (numbered 1, 2, 3…)', placeholder: '1', keyboard: 'numeric' },
+          { key: 'monthly_rent', label: 'Starting rent per unit ($/month)', placeholder: 'e.g. 1200 — you can change each unit later', keyboard: 'numeric' },
         ]}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
-          await propertyService.create({ name: v.name, address: v.address || '', units: parseInt(v.units, 10) || 1 });
+          await propertyService.create({ name: v.name, address: v.address || '', units: parseInt(v.units, 10) || 1, monthly_rent: parseFloat(v.monthly_rent) || 0 });
           await load(true);
         }}
       />

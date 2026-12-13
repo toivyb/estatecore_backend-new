@@ -22,6 +22,13 @@ def _gate_caller():
     from decorators import get_current_user, ADMIN_ROLES
     expected = os.environ.get("GATE_API_KEY", "")
     supplied = request.headers.get("X-Gate-Key", "")
+    if supplied.startswith("gk_"):                       # a specific gate's own key: acts for that gate/property only
+        from gates_routes import hash_key
+        from models import Gate
+        gate = Gate.query.filter_by(key_hash=hash_key(supplied), is_active=True).first()
+        if gate:
+            gate.last_seen = datetime.utcnow()
+            return "gate", gate
     if expected and supplied and hmac.compare_digest(expected.encode(), supplied.encode()):
         return "hardware", None
     try:
@@ -45,44 +52,14 @@ def access_check():
     caller = _gate_caller()
     if not caller:
         return jsonify({"access": "denied", "reason": "Unauthorized"}), 401
-    kind, admin = caller
+    kind, who_obj = caller
+    admin = who_obj if kind == "admin" else None
+    gate = who_obj if kind == "gate" else None
 
-    from datetime import date, timedelta
-    from models import Lease, RentInvoice
+    from access_logic import process_plate
     data = request.get_json(silent=True) or {}
-    plate = _norm_plate(data.get("plate"))
-    now = datetime.utcnow()
-    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
-
-    def finish(status, body, code=200, who=None, org=None):
-        db.session.add(AccessLog(time=stamp, user=who or plate or "UNKNOWN", door="GATE", status=status,
-                                 org_id=org if org is not None else (admin.org_id if admin else None)))
-        db.session.commit()
-        return jsonify(body), code
-
-    if not plate:
-        return finish("denied - no plate", {"access": "denied", "reason": "Plate missing"}, 400)
-
-    q = User.query.filter(User.role == "tenant")
-    if kind == "admin" and admin.role != "super_admin":
-        q = q.filter(User.org_id == admin.org_id)
-    matches = [u for u in q.all() if _norm_plate(u.plate) == plate]
-    if not matches:
-        return finish("denied - unknown plate", {"access": "denied", "reason": "Unknown plate"}, 404)
-    if len(matches) > 1:
-        return finish("denied - ambiguous plate", {"access": "denied", "reason": "Plate is registered more than once"}, 409)
-    user = matches[0]
-
-    if not Lease.query.filter_by(tenant_id=user.id, is_active=True).first():
-        return finish("denied - no active lease", {"access": "denied", "reason": "No active lease"}, 200, user.name, user.org_id)
-
-    grace = int(os.environ.get("GATE_GRACE_DAYS", "5"))
-    cutoff = date.today() - timedelta(days=grace)
-    overdue = RentInvoice.query.filter(RentInvoice.tenant_id == user.id, RentInvoice.is_paid.is_(False),
-                                       RentInvoice.due_date < cutoff).count()
-    if overdue:
-        return finish("denied - unpaid rent", {"access": "denied", "reason": "Unpaid rent"}, 200, user.name, user.org_id)
-    return finish("granted", {"access": "granted", "user_id": user.id}, 200, user.name, user.org_id)
+    body, code = process_plate(data.get("plate"), gate=gate, admin=admin)
+    return jsonify(body), code
 
 
 # ---- Simulate Access Log (admin, own org; for testing dashboards) ----
@@ -110,9 +87,13 @@ def access_logs():
     user = get_current_user()
     if not user or user.role not in ADMIN_ROLES:
         return jsonify({"error": "Admin access required"}), 403
-    logs = org_scope(AccessLog.query, AccessLog, user).order_by(AccessLog.id.desc()).limit(50).all()
+    q = org_scope(AccessLog.query, AccessLog, user)
+    if request.args.get("property_id", type=int):
+        q = q.filter_by(property_id=request.args.get("property_id", type=int))
+    logs = q.order_by(AccessLog.id.desc()).limit(50).all()
     return jsonify([{
         "id": l.id, "time": l.time, "user": l.user, "door": l.door, "status": l.status,
+        "gate_id": l.gate_id, "property_id": l.property_id,
     } for l in logs])
 
 
@@ -124,7 +105,16 @@ def manual_unlock():
     user = get_current_user()
     if not user or user.role not in ADMIN_ROLES:      # a tenant must never be able to open the gate
         return jsonify({"error": "Admin access required"}), 403
-    # Replace with the real relay/HTTP call when hardware is connected.
+    gid = (request.get_json(silent=True) or {}).get("gate_id")
+    if gid:                                            # a configured gate: really send the unlock
+        from gates_routes import open_gate
+        from models import Gate
+        from decorators import org_scope
+        g = org_scope(Gate.query, Gate, user).filter_by(id=gid).first()
+        if not g or not g.is_active:
+            return jsonify({"error": "Gate not found or switched off"}), 404
+        ok, msg = open_gate(g, user.email)
+        return jsonify({"ok": ok, "msg": msg}), (200 if ok else 502)
     db.session.add(AccessLog(time=datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"), user=user.email,
                              door="GATE", status="manual unlock", org_id=user.org_id))
     db.session.commit()

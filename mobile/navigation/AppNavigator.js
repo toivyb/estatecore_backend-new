@@ -14,6 +14,9 @@ import TenantDetailScreen    from '../screens/TenantDetailScreen';
 import MaintenanceScreen     from '../screens/MaintenanceScreen';
 import MaintenanceDetailScreen from '../screens/MaintenanceDetailScreen';
 import GateAccessScreen      from '../screens/GateAccessScreen';
+import GatesScreen           from '../screens/GatesScreen';
+import CamerasScreen         from '../screens/CamerasScreen';
+import PlatesScreen          from '../screens/PlatesScreen';
 import TenantHomeScreen      from '../screens/TenantHomeScreen';
 
 // ── New feature screens ───────────────────────────────────────────────────────
@@ -85,6 +88,9 @@ export default function AppNavigator() {
           options={{ title: 'Request', headerShown: true }}
         />
         <Stack.Screen name="GateAccess"  component={GateAccessScreen}  options={{ headerShown: false }} />
+        <Stack.Screen name="Gates"   component={GatesScreen}   options={{ headerShown: false }} />
+        <Stack.Screen name="Cameras" component={CamerasScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="Plates"  component={PlatesScreen}  options={{ headerShown: false }} />
 
         {/* Tenant (resident) screen */}
         <Stack.Screen name="TenantHome" component={TenantHomeScreen} options={{ headerShown: false }} />

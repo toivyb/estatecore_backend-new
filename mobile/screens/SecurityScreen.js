@@ -14,7 +14,7 @@ const FILTERS = [
   { key: 'all', label: 'All' },
 ];
 
-export default function SecurityScreen() {
+export default function SecurityScreen({ navigation }) {
   const [filter, setFilter] = useState('high');
   const [events, setEvents] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -76,7 +76,12 @@ export default function SecurityScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}><Text style={styles.headerTitle}>Security</Text></View>
+      <View style={[styles.header, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+        <Text style={styles.headerTitle}>Security</Text>
+        <TouchableOpacity onPress={() => navigation.navigate('Cameras')} style={{ backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>Cameras</Text>
+        </TouchableOpacity>
+      </View>
       {summary ? (
         <View style={styles.summaryRow}>
           <View style={styles.sumCard}><Text style={[styles.sumVal, { color: '#f87171' }]}>{summary.last_24h.unreviewed_high}</Text><Text style={styles.sumLabel}>High, unreviewed</Text></View>

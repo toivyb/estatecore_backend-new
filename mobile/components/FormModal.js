@@ -1,17 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Modal, View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 
 // fields: [{ key, label, placeholder?, secure?, keyboard?, required? }]
 // onSubmit(values) -> Promise; the modal closes on success and shows the error otherwise.
-export default function FormModal({ visible, title, fields, submitLabel = 'Save', onSubmit, onClose }) {
+export default function FormModal({ visible, title, fields, submitLabel = 'Save', onSubmit, onClose, initialValues }) {
   const [values, setValues] = useState({});
+  useEffect(() => { if (visible) setValues(initialValues || {}); }, [visible]); // eslint-disable-line
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const fieldList = typeof fields === 'function' ? fields(values) : fields;
   const close = () => { setValues({}); setError(''); onClose(); };
 
   const submit = async () => {
-    const missing = fields.find(f => f.required && !String(values[f.key] || '').trim());
+    const missing = fieldList.find(f => f.required && !String(values[f.key] || '').trim());
     if (missing) { setError(`${missing.label} is required`); return; }
     setBusy(true); setError('');
     try {
@@ -27,9 +29,10 @@ export default function FormModal({ visible, title, fields, submitLabel = 'Save'
       <KeyboardAvoidingView style={s.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <View style={s.card}>
           <Text style={s.title}>{title}</Text>
-          {fields.map(f => (
+          {fieldList.map(f => (
             <View key={f.key} style={{ marginBottom: 12 }}>
               <Text style={s.label}>{f.label}{f.required ? ' *' : ''}</Text>
+              {f.type === 'custom' ? f.render(values[f.key], (v) => setValues(prev => ({ ...prev, [f.key]: v }))) : (
               <TextInput
                 style={s.input}
                 value={values[f.key] || ''}
@@ -39,7 +42,7 @@ export default function FormModal({ visible, title, fields, submitLabel = 'Save'
                 secureTextEntry={!!f.secure}
                 keyboardType={f.keyboard || 'default'}
                 autoCapitalize={f.keyboard === 'email-address' || f.secure ? 'none' : 'sentences'}
-              />
+              />)}
             </View>
           ))}
           {error ? <Text style={s.error}>{error}</Text> : null}

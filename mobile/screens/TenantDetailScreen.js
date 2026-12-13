@@ -65,10 +65,11 @@ export default function TenantDetailScreen({ route, navigation }) {
           <Row label="Name" value={tenant.name} />
           <Row label="Email" value={tenant.email} />
           <Row label="Phone" value={tenant.phone} />
-          <Row label="Unit" value={tenant.unit} />
-          <Row label="Lease Start" value={tenant.lease_start} />
-          <Row label="Lease End" value={tenant.lease_end} />
-          <Row label="Rent/mo" value={tenant.rent_amount != null ? `$${Number(tenant.rent_amount).toLocaleString()}` : null} />
+          <Row label="Property" value={tenant.property_name} />
+          <Row label="Unit" value={tenant.unit_number || tenant.active_lease?.unit} />
+          <Row label="Lease Start" value={tenant.active_lease?.start_date} />
+          <Row label="Lease End" value={tenant.active_lease?.end_date || (tenant.active_lease ? 'Month-to-month' : null)} />
+          <Row label="Rent/mo" value={tenant.monthly_rent != null ? `$${Number(tenant.monthly_rent).toLocaleString()}` : null} />
           <Row label="Balance" value={tenant.balance != null ? `$${Number(tenant.balance).toLocaleString()}` : null} />
         </View>
 

@@ -1,10 +1,10 @@
 // mobile/screens/TenantsScreen.js
 import React, { useEffect, useState, useCallback } from 'react';
 import {
-  View, Text, StyleSheet, FlatList, TouchableOpacity,
+  View, Text, StyleSheet, ScrollView, FlatList, TouchableOpacity,
   TextInput, RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
-import { tenantService } from '../api/services';
+import { tenantService, propertyService, unitService } from '../api/services';
 import FormModal from '../components/FormModal';
 
 export default function TenantsScreen({ navigation }) {
@@ -13,6 +13,21 @@ export default function TenantsScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
+  const [vacant, setVacant] = useState([]);   // [{ id, label, sub }] every vacant unit across properties
+
+  const openAdd = async () => {
+    try {
+      const props = await propertyService.getAll();
+      const lists = await Promise.all((Array.isArray(props) ? props : []).map(async (p) => {
+        const u = await unitService.list(p.id);
+        return (Array.isArray(u) ? u : []).filter(x => !x.occupied).map(x => ({
+          id: x.id, label: `${p.name} · Unit ${x.unit_number}`, sub: `$${Number(x.monthly_rent).toLocaleString()}/mo`,
+        }));
+      }));
+      setVacant(lists.flat());
+      setAdding(true);
+    } catch (e) { Alert.alert('Error', e.message); }
+  };
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -34,7 +49,8 @@ export default function TenantsScreen({ navigation }) {
   const filtered = tenants.filter(t =>
     t.name?.toLowerCase().includes(search.toLowerCase()) ||
     t.email?.toLowerCase().includes(search.toLowerCase()) ||
-    t.unit?.toLowerCase().includes(search.toLowerCase())
+    t.unit_number?.toLowerCase().includes(search.toLowerCase()) ||
+    t.property_name?.toLowerCase().includes(search.toLowerCase())
   );
 
   const renderItem = ({ item }) => (
@@ -49,7 +65,8 @@ export default function TenantsScreen({ navigation }) {
       <View style={styles.info}>
         <Text style={styles.name}>{item.name}</Text>
         <Text style={styles.sub}>{item.email}</Text>
-        {item.unit ? <Text style={styles.sub}>Unit {item.unit}</Text> : null}
+        {item.property_name ? <Text style={styles.sub}>{item.property_name}{item.unit_number ? ` · Unit ${item.unit_number}` : ''}{item.monthly_rent != null ? ` · $${Number(item.monthly_rent).toLocaleString()}/mo` : ''}</Text>
+          : <Text style={[styles.sub, { color: '#f59e0b' }]}>Not assigned to a unit</Text>}
       </View>
       <View style={styles.right}>
         {item.balance != null && (
@@ -66,7 +83,7 @@ export default function TenantsScreen({ navigation }) {
     <View style={styles.container}>
       <View style={[styles.header, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
         <Text style={styles.headerTitle}>Tenants</Text>
-        <TouchableOpacity onPress={() => setAdding(true)} style={{ backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
+        <TouchableOpacity onPress={openAdd} style={{ backgroundColor: '#4f8ef7', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 }}>
           <Text style={{ color: '#fff', fontWeight: '700' }}>+ Add</Text>
         </TouchableOpacity>
       </View>
@@ -101,11 +118,27 @@ export default function TenantsScreen({ navigation }) {
           { key: 'email', label: 'Email', keyboard: 'email-address', required: true },
           { key: 'password', label: 'Temporary password (12+ characters)', secure: true, required: true },
           { key: 'plate', label: 'License plate (for the gate)', placeholder: 'optional' },
+          { key: 'unit_id', label: 'Property & unit *', type: 'custom', render: (val, set) => (
+            vacant.length === 0
+              ? <Text style={{ color: '#f59e0b', fontSize: 13 }}>No vacant units. Add a property with units first.</Text>
+              : <View style={{ maxHeight: 170, borderWidth: 1, borderColor: '#2e3450', borderRadius: 10, overflow: 'hidden' }}>
+                  <ScrollView nestedScrollEnabled>
+                    {vacant.map(u => (
+                      <TouchableOpacity key={u.id} onPress={() => set(u.id)}
+                        style={{ padding: 11, backgroundColor: val === u.id ? '#1f3a6b' : '#1a1d27', borderBottomWidth: 1, borderBottomColor: '#13161f' }}>
+                        <Text style={{ color: '#e2e8f0', fontWeight: '600' }}>{val === u.id ? '✓ ' : ''}{u.label}</Text>
+                        <Text style={{ color: '#64748b', fontSize: 12 }}>{u.sub}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                </View>
+          ) },
         ]}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
           if ((v.password || '').length < 12) throw new Error('Password must be at least 12 characters');
-          await tenantService.create({ name: v.name, email: v.email, password: v.password, plate: v.plate || '' });
+          if (!v.unit_id) throw new Error('Choose the property and unit this tenant lives in');
+          await tenantService.create({ name: v.name, email: v.email, password: v.password, plate: v.plate || '', unit_id: v.unit_id });
           await load(true);
         }}
       />
