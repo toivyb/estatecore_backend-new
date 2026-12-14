@@ -294,14 +294,17 @@ export const planService = {
 // BRINGING DATA OVER FROM ANOTHER SYSTEM (owner login)
 // ══════════════════════════════════════════════
 export const importService = {
-  providers:   ()          => apiClient.get('/integrations/providers'),
-  connections: ()          => apiClient.get('/integrations'),
-  connect:     (d)         => apiClient.post('/integrations/connect', d),       // { provider, label, config }
-  test:        (id)        => apiClient.post(`/integrations/${id}/test`, {}),    // writes nothing; shows what an import would do
-  sync:        (id)        => apiClient.post(`/integrations/${id}/sync`, {}),
-  remove:      (id)        => apiClient.delete(`/integrations/${id}`),
-  rentRoll:    (form)      => apiClient.upload('/integrations/import/rent-roll', form),   // file, dry_run
+  // `cid` = the client (only the platform operator passes one; an owner always works in their own organization)
+  providers:   (cid)       => apiClient.get(`/integrations/providers${cq(cid)}`),
+  connections: (cid)       => apiClient.get(`/integrations${cq(cid)}`),
+  connect:     (d, cid)    => apiClient.post(`/integrations/connect${cq(cid)}`, d),   // { provider, label, config }
+  test:        (id, cid)   => apiClient.post(`/integrations/${id}/test${cq(cid)}`, {}),   // writes nothing; shows what an import would do
+  sync:        (id, cid)   => apiClient.post(`/integrations/${id}/sync${cq(cid)}`, {}),
+  remove:      (id, cid)   => apiClient.delete(`/integrations/${id}${cq(cid)}`),
+  rentRoll:    (form, cid) => apiClient.upload(`/integrations/import/rent-roll${cq(cid)}`, form),   // file, dry_run
+  setMode:     (mode, cid) => apiClient.put(`/integrations/mode${cq(cid)}`, { mode }),               // 'shadow' | 'primary'
 };
+const cq = (cid) => (cid ? `?client_id=${encodeURIComponent(cid)}` : '');
 
 // ══════════════════════════════════════════════
 // BUILDING BILLS (electric, gas, water... the building owes)

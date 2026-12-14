@@ -255,12 +255,21 @@ function ClientsBlock({ navigation, reloadKey }) {
           { key: 'plan', label: 'Plan (starts with the free trial)', type: 'custom', render: (val, set) => (
             <Chips options={[['essentials', 'Essentials'], ['access', 'Access'], ['complete', 'Complete'], ['free', 'Free (no plan)']].map(([key, label]) => ({ key, label }))}
               value={val || 'essentials'} onChange={set} />) },
+          { key: 'operating_mode', label: 'Their current system', type: 'custom', render: (val, set) => (
+            <>
+              <Chips options={[{ key: 'primary', label: 'EstateCore runs it' }, { key: 'shadow', label: 'Shadow: they keep their system' }]}
+                value={val || 'primary'} onChange={set} />
+              <Text style={styles.emptyText}>{(val || 'primary') === 'shadow'
+                ? 'Shadow: their current system stays in charge. EstateCore copies from it and keeps in line; it will not bill, charge or add late fees. You connect it right after.'
+                : 'EstateCore bills and collects for this client.'}</Text>
+            </>) },
         ]}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
-          const c = await clientService.create({ name: v.name, owner_name: v.owner_name || '', owner_email: v.owner_email || '', owner_password: v.owner_password || '', plan: v.plan || 'essentials' });
+          const c = await clientService.create({ operating_mode: v.operating_mode || 'primary', name: v.name, owner_name: v.owner_name || '', owner_email: v.owner_email || '', owner_password: v.owner_password || '', plan: v.plan || 'essentials' });
           await load();
-          navigation.navigate('ClientDetail', { id: c.id, name: c.name });
+          if (c.operating_mode === 'shadow') navigation.navigate('Import', { clientId: c.id, name: c.name });   // connect their system next
+          else navigation.navigate('ClientDetail', { id: c.id, name: c.name });
         }} />
     </View>
   );

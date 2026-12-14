@@ -331,3 +331,25 @@ def test_next_page_on_another_site_is_not_followed(client, auth, world, monkeypa
     with pytest.raises(ValueError):
         ad.fetch_all()
     assert all("evil" not in u for u, _ in seen)
+
+
+def test_operator_creates_a_shadow_client_and_connects_their_system(client, auth, world):
+    import models as M
+    r = client.post("/clients", json={"name": "Shadow Co", "operating_mode": "shadow", "plan": "free"}, headers=auth.root)
+    assert r.status_code == 201 and r.get_json()["operating_mode"] == "shadow"
+    cid = r.get_json()["id"]
+    assert M.Organization.query.get(cid).operating_mode == "shadow"
+    # a client made without the switch is a normal one, and nonsense is refused
+    assert client.post("/clients", json={"name": "Normal Co", "plan": "free"}, headers=auth.root).get_json()["operating_mode"] == "primary"
+    assert client.post("/clients", json={"name": "X", "operating_mode": "maybe"}, headers=auth.root).status_code == 400
+    # the operator must name the client, then the file lands in THAT client only
+    assert _post(client, auth.root, "/integrations/import/rent-roll", ROLL, source="appfolio").status_code == 400
+    r = _post(client, auth.root, f"/integrations/import/rent-roll?client_id={cid}", ROLL, source="appfolio")
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert M.Property.query.filter_by(org_id=cid).count() == 2
+    assert M.Property.query.filter_by(org_id=world["A"]["org"], name="Maple Court").count() == 0
+    # the mode can be flipped for the client by the operator, and is recorded
+    r = client.put(f"/integrations/mode?client_id={cid}", json={"mode": "primary"}, headers=auth.root)
+    assert r.status_code == 200 and M.Organization.query.get(cid).operating_mode == "primary"
+    assert client.get(f"/integrations?client_id={cid}", headers=auth.root).get_json()["mode"] == "primary"
+    assert client.get("/integrations?client_id=999999", headers=auth.root).status_code == 404

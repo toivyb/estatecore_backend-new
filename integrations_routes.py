@@ -46,6 +46,16 @@ def _admin_org():
     # Integrations change org-wide data and billing, so only the organisation owner (or platform admin) may use them.
     if not user or user.role not in ("super_admin", "platform_admin"):
         return None, (jsonify({"error": "Only the account owner can manage integrations", "code": "OWNER_ONLY"}), 403)
+    if user.role == "platform_admin":
+        # the operator works inside one client at a time, named with client_id
+        body = request.get_json(silent=True) if request.is_json else None
+        cid = request.args.get("client_id") or request.form.get("client_id") or (body or {}).get("client_id")
+        if not cid or not str(cid).isdigit():
+            return None, (jsonify({"error": "Pick the client this is for", "code": "CLIENT_REQUIRED"}), 400)
+        org = Organization.query.get(int(cid))
+        if not org:
+            return None, (jsonify({"error": "That client does not exist"}), 404)
+        return org, None
     org = Organization.query.get(user.org_id) if user.org_id else None
     if not org:
         return None, (jsonify({"error": "Your account is not attached to an organization"}), 400)

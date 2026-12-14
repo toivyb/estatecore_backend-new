@@ -108,6 +108,16 @@ export default function ClientDetailScreen({ navigation, route }) {
           );
         })()}
 
+        <View style={s.card}>
+          <Text style={s.sub}>Their current system</Text>
+          <Text style={{ color: '#e2e8f0', fontWeight: '700', fontSize: 14, marginTop: 4 }}>{c.operating_mode === 'shadow' ? 'Shadow: their system stays in charge' : 'EstateCore runs the business'}</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+            <TouchableOpacity style={s.smallBtn} onPress={() => navigation.navigate('Import', { clientId: id, name: c.name })}>
+              <Text style={s.smallBtnText}>Connect / bring data over</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {(() => {
           const pl = c.plan || { exempt: true };
           const words = { trialing: `Free trial until ${pl.trial_ends}`, active: 'Paying', past_due: `Payment overdue (paused on ${pl.pause_on || '—'})`,

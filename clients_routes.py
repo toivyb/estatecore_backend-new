@@ -91,7 +91,10 @@ def create_client():
     plan = (data.get("plan") or "essentials").lower()
     if plan != "free" and plan not in plans.PLANS:
         return jsonify({"error": "plan must be free, essentials, access or complete"}), 400
-    org = Organization(name=name[:120])
+    mode = (data.get("operating_mode") or "primary").lower()
+    if mode not in ("primary", "shadow"):
+        return jsonify({"error": "operating_mode must be primary or shadow"}), 400
+    org = Organization(name=name[:120], operating_mode=mode)
     if plan != "free":
         # On a plan with the usual free trial, like a self sign-up: a client is free only when chosen on purpose.
         from datetime import date, timedelta
@@ -105,7 +108,7 @@ def create_client():
         owner = User(name=owner_name[:120], email=owner_email, role="super_admin", org_id=org.id, is_active=True)
         owner.set_password(owner_password)
         db.session.add(owner)
-    audit(me, "client.create", "organization", org.id, org_id=org.id, name=name, plan=plan)
+    audit(me, "client.create", "organization", org.id, org_id=org.id, name=name, plan=plan, mode=mode)
     db.session.commit()
     return jsonify(_summary(org)), 201
 

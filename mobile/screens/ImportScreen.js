@@ -27,7 +27,10 @@ function Summary({ r }) {
   );
 }
 
-export default function ImportScreen({ navigation }) {
+export default function ImportScreen({ navigation, route }) {
+  const cid = route && route.params ? route.params.clientId : undefined;      // set when the operator works for a client
+  const clientName = route && route.params ? route.params.name : undefined;
+  const [mode, setMode] = useState('primary');
   const [prov, setProv] = useState(null);
   const [conns, setConns] = useState(null);
   const [file, setFile] = useState(null);          // chosen rent-roll file
@@ -39,8 +42,8 @@ export default function ImportScreen({ navigation }) {
 
   const load = useCallback(async () => {
     try {
-      const [p, c] = await Promise.all([importService.providers(), importService.connections()]);
-      setProv(p); setConns(c.connections || []);
+      const [p, c] = await Promise.all([importService.providers(cid), importService.connections(cid)]);
+      setProv(p); setConns(c.connections || []); setMode(c.mode || 'primary');
     } catch (e) { say('Could not load', e.message); }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -49,7 +52,7 @@ export default function ImportScreen({ navigation }) {
     const form = new FormData();
     appendFile(form, 'file', f);
     if (dry) form.append('dry_run', 'true');
-    return importService.rentRoll(form);
+    return importService.rentRoll(form, cid);
   };
   const chooseFile = async () => {
     const f = await pickFile({ csv: true }).catch(() => null);
@@ -74,7 +77,7 @@ export default function ImportScreen({ navigation }) {
     try {
       const config = {};
       for (const k of need) config[k] = k === 'location_id' ? Number(cfg[k]) || cfg[k] : String(cfg[k]).trim();
-      const c = await importService.connect({ provider: pick, label: NAMES[pick], config });
+      const c = await importService.connect({ provider: pick, label: NAMES[pick], config }, cid);
       setCfg({}); await load();
       await runTest(c.id);
     } catch (e) { say('Could not connect', e.message); }
@@ -82,7 +85,7 @@ export default function ImportScreen({ navigation }) {
   };
   const runTest = async (id) => {
     setBusy(true);
-    try { const r = await importService.test(id); setTested(t => ({ ...t, [id]: r })); }
+    try { const r = await importService.test(id, cid); setTested(t => ({ ...t, [id]: r })); }
     catch (e) { setTested(t => ({ ...t, [id]: { ok: false, error: e.message } })); }
     finally { setBusy(false); }
   };
@@ -90,7 +93,7 @@ export default function ImportScreen({ navigation }) {
     const ok = await askYesNo('Import now?', 'Buildings and tenants from the other system are added here, and kept up to date automatically.', 'Import', 'Cancel');
     if (!ok) return;
     setBusy(true);
-    try { const r = await importService.sync(id); setTested(t => ({ ...t, [id]: { ...t[id], synced: r } })); await load(); }
+    try { const r = await importService.sync(id, cid); setTested(t => ({ ...t, [id]: { ...t[id], synced: r } })); await load(); }
     catch (e) { say('Import failed', e.message); }
     finally { setBusy(false); }
   };
@@ -101,10 +104,22 @@ export default function ImportScreen({ navigation }) {
     <View style={s.container}>
       <View style={s.header}>
         <TouchableOpacity onPress={() => navigation.goBack()}><Text style={s.back}>‹ Back</Text></TouchableOpacity>
-        <Text style={s.title}>Bring data over</Text>
+        <Text style={s.title}>{clientName ? `Bring data over · ${clientName}` : 'Bring data over'}</Text>
         {busy ? <ActivityIndicator color="#4f8ef7" /> : <View style={{ width: 50 }} />}
       </View>
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }} keyboardShouldPersistTaps="handled">
+        <Text style={s.label}>Who runs the business</Text>
+        <View style={s.card}>
+          <Chips options={[{ key: 'primary', label: 'EstateCore runs it' }, { key: 'shadow', label: 'Shadow: their system stays in charge' }]}
+            value={mode} onChange={async (m) => {
+              if (m === mode) return;
+              try { await importService.setMode(m, cid); setMode(m); } catch (e) { say('Could not change it', e.message); }
+            }} />
+          <Text style={[s.muted, { marginTop: 8 }]}>{mode === 'shadow'
+            ? 'Shadow: their current system stays the system of record. What comes over is a copy that is kept in line with it; EstateCore will not bill, charge, add late fees or record payments for this client.'
+            : 'EstateCore bills and collects. Imports add what is new and keep any changes made here.'}</Text>
+        </View>
+
         <Text style={s.label}>From a rent roll file (any system)</Text>
         <View style={s.card}>
           <Text style={s.muted}>Export the rent roll from your current system as a CSV file (in Excel: Save As → CSV) with columns like Property, Unit, Tenant, Email, Rent, Lease start, Lease end. You'll see what it would add before anything changes.</Text>
@@ -144,7 +159,7 @@ export default function ImportScreen({ navigation }) {
                 <Btn primary label="Import now" onPress={() => runSync(c.id)} />
                 <Btn label="Remove" onPress={async () => {
                   if (!(await askYesNo('Remove this connection?', 'Imported buildings and tenants stay.', 'Remove', 'Keep'))) return;
-                  try { await importService.remove(c.id); await load(); } catch (e) { say('Could not remove', e.message); }
+                  try { await importService.remove(c.id, cid); await load(); } catch (e) { say('Could not remove', e.message); }
                 }} />
               </View>
             </View>
