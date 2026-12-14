@@ -422,15 +422,22 @@ def _build_package(key, name):
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "connector")
     cfg = {"server_url": base_url(), "connector_key": key, "heartbeat_cameras": [],
            "sources": [{"type": "webhook", "port": 8099, "token": secrets.token_urlsafe(12)}]}
+    run = ("@echo off\r\ncd /d \"%~dp0\"\r\n"
+           "python estate_connector.py config.json >> connector.log 2>&1\r\n")
     install = (
         "@echo off\r\n"
         "rem Double-click on the PC at this location: installs and starts the EstateCore connector.\r\n"
         "cd /d \"%~dp0\"\r\n"
         "where python >nul 2>nul || (echo Python 3 is not installed. Install it from python.org ^(tick 'Add to PATH'^), then run this again. & pause & exit /b 1)\r\n"
-        "python -m pip install --quiet requests\r\n"
-        "schtasks /Create /TN \"EstateCore Connector\" /SC ONLOGON /RL HIGHEST /F /TR \"cmd /c cd /d \\\"%~dp0\\\" && python estate_connector.py config.json >> connector.log 2>&1\" >nul\r\n"
-        "schtasks /Run /TN \"EstateCore Connector\" >nul\r\n"
-        "echo The connector is running and will start again whenever this PC signs in. Log: %~dp0connector.log\r\n"
+        "python -m pip install --quiet --disable-pip-version-check requests\r\n"
+        "schtasks /Delete /TN \"EstateCore Connector\" /F >nul 2>nul\r\n"
+        "schtasks /Create /TN \"EstateCore Connector\" /SC ONLOGON /F /TR \"\\\"%~dp0run-connector.bat\\\"\"\r\n"
+        "if errorlevel 1 (echo Could not set it to start at sign-in. Right-click install.bat and choose Run as administrator. & pause & exit /b 1)\r\n"
+        "schtasks /End /TN \"EstateCore Connector\" >nul 2>nul\r\n"
+        "schtasks /Run /TN \"EstateCore Connector\"\r\n"
+        "if errorlevel 1 (echo Could not start it. & pause & exit /b 1)\r\n"
+        "echo The connector is running and will start again whenever this PC signs in.\r\n"
+        "echo Log: %~dp0connector.log\r\n"
         "pause\r\n")
     readme = (
         "EstateCore on-site connector - %s\r\n\r\n"
@@ -445,6 +452,7 @@ def _build_package(key, name):
         z.write(os.path.join(here, "config.example.json"), "config.example.json")
         z.writestr("config.json", json.dumps(cfg, indent=2))
         z.writestr("install.bat", install)
+        z.writestr("run-connector.bat", run)
         z.writestr("README.txt", readme)
     return buf.getvalue()
 
