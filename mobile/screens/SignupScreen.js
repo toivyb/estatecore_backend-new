@@ -13,6 +13,7 @@ export default function SignupScreen({ navigation }) {
   const [cycle, setCycle] = useState('monthly');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [done, setDone] = useState('');       // the address the confirmation link went to
 
   useEffect(() => { authService.signupPlans().then(setInfo).catch(e => setLoadErr(e.message)); }, []);
 
@@ -23,11 +24,20 @@ export default function SignupScreen({ navigation }) {
     setBusy(true);
     try {
       await authService.signup({ ...v, email: v.email.trim(), plan, cycle });
-      navigation.reset({ index: 1, routes: [{ name: 'Dashboard' }, { name: 'Plan', params: { welcome: true } }] });
+      setDone(v.email.trim());
     } catch (e) { setErr(e.message); }
     finally { setBusy(false); }
   };
 
+  if (done) {
+    return (
+      <View style={s.center}>
+        <Text style={s.h1}>Check your email</Text>
+        <Text style={[s.muted, { textAlign: 'center', maxWidth: 420 }]}>We sent a link to {done}. Open it to confirm your address and start your free trial.</Text>
+        <TouchableOpacity onPress={() => navigation.reset({ index: 0, routes: [{ name: 'Dashboard' }] })}><Text style={s.link}>Continue</Text></TouchableOpacity>
+      </View>
+    );
+  }
   if (loadErr) return <View style={s.center}><Text style={s.err}>{loadErr}</Text></View>;
   if (!info) return <View style={s.center}><ActivityIndicator color="#4f8ef7" size="large" /></View>;
   if (!info.open) {

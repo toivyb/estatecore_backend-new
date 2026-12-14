@@ -1,4 +1,4 @@
-from tests.conftest import login
+from tests.conftest import first_admin, login
 
 PW = "Passw0rd!long"
 
@@ -18,7 +18,7 @@ def _two_properties(client, h):
 
 
 def test_manager_sees_only_assigned_properties(client, world):
-    root = login(client, "root@test.com")
+    root = first_admin(client)
     (p1, t1, u1), (p2, t2, u2) = _two_properties(client, root)
     r = client.post("/users", json={"name": "Mia", "email": "mia@t.com", "password": PW, "role": "property_manager",
                                     "property_ids": [p1]}, headers=root)
@@ -50,7 +50,7 @@ def test_manager_sees_only_assigned_properties(client, world):
 def test_maintenance_login_sees_only_own_jobs(client, world, monkeypatch):
     import mailer
     monkeypatch.setattr(mailer, "send_mail", lambda *a, **k: True)
-    root = login(client, "root@test.com")
+    root = first_admin(client)
     (p1, t1, _), (p2, t2, _) = _two_properties(client, root)
     r = client.post("/users", json={"name": "Pete", "email": "pete@t.com", "password": PW, "role": "maintenance",
                                     "trade": "plumbing", "property_ids": [p1], "phone": "555-1"}, headers=root)
@@ -71,7 +71,7 @@ def test_maintenance_login_sees_only_own_jobs(client, world, monkeypatch):
 
 
 def test_dashboard_counts_respect_property_limit(client, world):
-    root = login(client, "root@test.com")
+    root = first_admin(client)
     (p1, t1, _), (p2, t2, _) = _two_properties(client, root)
     client.post("/users", json={"name": "Mia", "email": "mia@t.com", "password": PW, "role": "property_manager", "property_ids": [p1]}, headers=root)
     mia = login(client, "mia@t.com")

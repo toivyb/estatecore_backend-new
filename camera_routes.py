@@ -84,6 +84,9 @@ def connector_required(fn):
             return jsonify({"error": "Invalid connector key"}), 401
         c.last_seen = datetime.utcnow()
         g.connector = c
+        from plans import device_allowed
+        if not device_allowed(c.org_id, "complete"):
+            return jsonify({"error": "This client's plan doesn't include cameras", "code": "PLAN_UPGRADE"}), 403
         return fn(*a, **kw)
     return wrapper
 

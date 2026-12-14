@@ -6,6 +6,7 @@ from datetime import datetime
 
 class User(db.Model):
     __tablename__ = "user"
+    __table_args__ = (db.Index("uq_user_google_sub", "google_sub", unique=True),)
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(120), nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
@@ -21,6 +22,8 @@ class User(db.Model):
     # Managers/admins: True = every property in the organisation; False = only rows in UserProperty.
     all_properties = db.Column(db.Boolean, default=True, server_default=db.true())
     phone = db.Column(db.String(40), nullable=True)
+    email_verified_at = db.Column(db.DateTime, nullable=True)
+    google_sub = db.Column(db.String(64), nullable=True)   # the Google account this login is tied to (unique index)
     # Bumped when the password changes, the role changes or the login is deactivated: every token minted before is rejected.
     token_version = db.Column(db.Integer, default=0, server_default="0", nullable=False)
 
@@ -211,9 +214,21 @@ class PaymentRecord(db.Model):
     # The Stripe PaymentIntent behind this payment (card checkout or autopay), so refunds, disputes and bank
     # results find exactly this payment.
     stripe_ref = db.Column(db.String(80), nullable=True, index=True)
+    # The platform's cut of this online payment (Stripe application fee) and how much of it went back on refunds
+    # or lost disputes: the fee ledger.
+    platform_fee = db.Column(Money, nullable=True)
+    fee_refunded = db.Column(Money, nullable=True)
+    # A key the app sends with "record payment" so a double tap records it once
+    request_key = db.Column(db.String(64), nullable=True)
 
     tenant = db.relationship("User", backref="payment_records")
     invoice = db.relationship("RentInvoice", backref="payment_records")
+
+    # One record per online payment: two webhooks racing can't record the same PaymentIntent twice
+    __table_args__ = (db.Index("uq_payment_request_key", "request_key", unique=True),
+                      db.Index("uq_payment_stripe_ref", "stripe_ref", unique=True,
+                               sqlite_where=db.text("method IN ('stripe','stripe_autopay','stripe_autopay_ach')"),
+                               postgresql_where=db.text("method IN ('stripe','stripe_autopay','stripe_autopay_ach')")),)
 
 
 class MaintenanceRequest(db.Model):
@@ -343,6 +358,12 @@ class Organization(db.Model):
     suspended_at = db.Column(db.DateTime, nullable=True)
     plan_notice = db.Column(db.String(20), nullable=True)          # last billing reminder sent (no repeats)
     signed_up_at = db.Column(db.DateTime, nullable=True)
+    signup_verified_at = db.Column(db.DateTime, nullable=True)     # the owner confirmed their email (self sign-up)
+    company_key = db.Column(db.String(120), nullable=True, index=True)   # normalized company name: one trial per company
+    card_fingerprint = db.Column(db.String(64), nullable=True, index=True)  # one free trial per card
+    setup_fee_invoice_id = db.Column(db.String(64), nullable=True)  # the Stripe invoice carrying the setup fee
+    setup_fee_paid_amount = db.Column(Money, nullable=True)
+    setup_fee_paid_at = db.Column(db.Date, nullable=True)
 
 
 class LoginAttempt(db.Model):
@@ -679,6 +700,8 @@ class ExternalRef(db.Model):
     entity = db.Column(db.String(20), nullable=False)
     external_id = db.Column(db.String(120), nullable=False)
     local_id = db.Column(db.Integer, nullable=False)
+    # The values as last imported, so a re-import only changes fields nobody edited in EstateCore since
+    snapshot = db.Column(db.Text, nullable=True)
     __table_args__ = (db.UniqueConstraint("org_id", "provider", "entity", "external_id", name="uq_external_ref"),)
 
 
@@ -716,6 +739,7 @@ class BuildingBill(db.Model):
     file_path = db.Column(db.String(255))
     file_name = db.Column(db.String(255))
     file_sha256 = db.Column(db.String(64), index=True)
+    file_bytes = db.Column(db.Integer, nullable=True)
     email_from = db.Column(db.String(255))
     email_subject = db.Column(db.String(255))
     message_key = db.Column(db.String(300), index=True)       # Message-ID + part, so a re-read e-mail isn't added twice

@@ -59,18 +59,24 @@ def apply_late_fees(app=None):
                 held = Lease.query.get(inv.lease_id)
                 if held and held.status in ("pending_signature", "cancelled"):
                     continue                 # not late while the lease is still waiting to be signed
+            if getattr(inv, "kind", None) == "credit":
+                continue
             already = LateFeeCharge.query.filter_by(invoice_id=inv.id).first()
             if already:
                 continue
+            from payments.stripe_routes import pending_debits, remaining_due
+            owed = remaining_due(inv)        # what is actually still unpaid, not the original bill
+            if owed <= 0.004 or pending_debits(inv)[0] + 0.004 >= owed:
+                continue                     # covered, or a bank payment for it is still clearing
 
-            fee = max(money_round(inv.amount_due * rate), money_round(minimum))
+            fee = max(money_round(owed * rate), money_round(minimum))
 
             charge = LateFeeCharge(
                 invoice_id=inv.id,
                 tenant_id=inv.tenant_id,
                 amount=fee,
                 applied_at=datetime.utcnow(),
-                reason=f"Late fee ({rate * 100:g}%) — due {inv.due_date}",
+                reason=f"Late fee ({rate * 100:g}% of ${owed:,.2f} unpaid) — due {inv.due_date}",
             )
             try:
                 with db.session.begin_nested():     # the unique constraint makes a concurrent duplicate harmless
@@ -84,8 +90,8 @@ def apply_late_fees(app=None):
                 user_id=inv.tenant_id,
                 title="Late Fee Applied",
                 body=(
-                    f"A ${fee:.2f} late fee was added to your "
-                    f"${inv.amount_due:.2f} invoice (due {inv.due_date})."
+                    f"A ${fee:.2f} late fee was added: ${owed:.2f} of your "
+                    f"${inv.amount_due:.2f} bill (due {inv.due_date}) is still unpaid."
                 ),
                 type="late_fee",
                 is_read=False,

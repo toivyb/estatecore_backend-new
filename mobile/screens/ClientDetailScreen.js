@@ -81,6 +81,13 @@ export default function ClientDetailScreen({ navigation, route }) {
               <Text style={s.sub}>Payments</Text>
               <Text style={[s.name, { color: st[1] }]}>{st[0]}</Text>
               <Text style={[s.sub, { marginTop: 6 }]}>Your cut: {fee}</Text>
+              {p.fees_all_time && p.fees_all_time.payments ? (
+                <Text style={[s.sub, { marginTop: 4 }]}>
+                  Kept this month: ${Number(p.fees_this_month.net).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  {p.fees_this_month.returned ? ` (${'$'}${Number(p.fees_this_month.returned).toFixed(2)} given back on refunds/disputes)` : ''}
+                  {' · '}all time: ${Number(p.fees_all_time.net).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                </Text>
+              ) : null}
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
                 {p.stripe !== 'ready' ? (
                   <TouchableOpacity style={s.smallBtn} disabled={busy} onPress={() => stripeAction(() => clientService.stripeInvite(id), (r) => Alert.alert('Email sent', r.msg))}>

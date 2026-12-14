@@ -39,11 +39,41 @@ PLANS = {
 CYCLES = ("monthly", "yearly")
 # Staff tools that need a bigger plan (device endpoints that use a gate/connector key are not staff requests)
 FEATURE_PATHS = [
-    (re.compile(r"^/(gates|lpr|plates|access-logs|access/|relay/)|^/properties/\d+/plates"), "access"),
-    (re.compile(r"^/(camera|ai)/"), "complete"),
+    (re.compile(r"^/(gates|lpr|plates|access-logs|access/|relay/)|^/properties/\d+/plates|^/api/lpr_events"), "access"),
+    (re.compile(r"^/(camera|ai)/|^/api/ai/"), "complete"),
 ]
 # What a paused client's staff can still reach: signing in/out and paying
 OPEN_WHEN_PAUSED = re.compile(r"^/(auth/|billing|signup|health|uploads/)")
+DISPOSABLE = {
+    "mailinator.com", "guerrillamail.com", "guerrillamail.net", "sharklasers.com", "grr.la", "10minutemail.com",
+    "10minutemail.net", "temp-mail.org", "tempmail.com", "tempmail.net", "tempmailo.com", "yopmail.com", "yopmail.net",
+    "trashmail.com", "trashmail.de", "getnada.com", "nada.email", "dispostable.com", "maildrop.cc", "throwawaymail.com",
+    "mintemail.com", "fakeinbox.com", "mohmal.com", "emailondeck.com", "moakt.com", "spamgourmet.com", "mailnesia.com",
+    "burnermail.io", "mytemp.email", "tempr.email", "discard.email", "inboxkitten.com", "mail.tm", "33mail.com",
+    "minuteinbox.com", "temporary-mail.net", "spam4.me", "anonaddy.me", "tmail.ws", "byom.de", "mailcatch.com",
+}
+VERIFY_DAYS = 3
+
+
+def company_key(name):
+    words = re.sub(r"[^a-z0-9 ]", " ", (name or "").lower()).split()
+    words = [w for w in words if w not in ("llc", "inc", "corp", "co", "ltd", "the", "company", "management", "mgmt",
+                                            "properties", "property", "realty", "group", "lp", "llp")]
+    return "".join(words)[:120]
+
+
+def _verify_serializer():
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="estatecore-signup-verify")
+
+
+def send_verification(user, org):
+    from mailer import send_mail_detail
+    token = _verify_serializer().dumps({"uid": user.id, "org": org.id, "email": user.email})
+    return send_mail_detail(user.email, "Confirm your email for EstateCore",
+                            f"Hi {user.name},\n\nConfirm your email to start your free EstateCore trial for {org.name}:\n\n"
+                            f"{pc.base_url()}/verify-email?token={token}\n\nThe link works for {VERIFY_DAYS} days. If you didn't "
+                            "sign up, ignore this email.")
 
 
 # ── prices ───────────────────────────────────────────────────────────────────
@@ -73,6 +103,11 @@ def has_feature(org, feature):
     return is_exempt(org) or feature in PLANS.get(org.plan or "", {}).get("features", set())
 
 
+def device_allowed(org_id, feature):
+    """Devices (gate keys, camera connectors) send data only for clients whose plan includes that feature."""
+    return has_feature(db.session.get(Organization, org_id) if org_id else None, feature)
+
+
 def is_paused(org):
     return org is not None and org.plan_status == "suspended"
 
@@ -93,9 +128,18 @@ def check_request():
     if not ident or not str(ident).isdigit():
         return None
     user = db.session.get(User, int(ident))
-    if not user or user.role in ("platform_admin", "tenant") or not user.org_id:
+    if not user or user.role == "platform_admin" or not user.org_id:
         return None
     org = db.session.get(Organization, user.org_id)
+    if user.role == "tenant":
+        # tenants are never paused (rent, the portal and their gate keep working), but a feature the client's plan
+        # doesn't include (e.g. opening gates from the app) isn't there for them either
+        if feature and not has_feature(org, feature):
+            return jsonify({"error": "This isn't available for your building.", "code": "PLAN_UPGRADE"}), 403
+        return None
+    if org is not None and org.signed_up_at and not org.signup_verified_at:
+        return jsonify({"error": "Confirm your email first: we sent you a link. (You can ask for a new one on the dashboard.)",
+                        "code": "EMAIL_UNVERIFIED"}), 403
     if is_exempt(org):
         return None
     if is_paused(org):
@@ -141,10 +185,20 @@ def signup():
         return jsonify({"error": problem}), 400
     if plan not in PLANS or cycle not in CYCLES:
         return jsonify({"error": "Pick a plan"}), 400
+    domain = email.rsplit("@", 1)[1]
+    if domain in DISPOSABLE or any(domain.endswith("." + d) for d in DISPOSABLE):
+        return jsonify({"error": "Please use your work email address (temporary email addresses can't be used)."}), 400
     if User.query.filter(db.func.lower(User.email) == email).first():
         return jsonify({"error": "That email already has an account. Sign in instead, or reset the password."}), 409
+    key = company_key(company)
+    if key and Organization.query.filter(Organization.company_key == key).first():
+        return jsonify({"error": "This company already has an EstateCore account. Ask its owner to add you, or contact us."}), 409
+    from mailer import mail_configured
+    if not mail_configured():
+        current_app.logger.error("Sign-up refused: no email server is set up to send the confirmation link")
+        return jsonify({"error": "Sign-up isn't available right now. Please try again later or contact us."}), 503
     trial = pc.get_int("PLAN_TRIAL_DAYS")
-    org = Organization(name=company, plan=plan, billing_cycle=cycle, plan_status="trialing",
+    org = Organization(name=company, plan=plan, billing_cycle=cycle, plan_status="trialing", company_key=key or None,
                        trial_ends=date.today() + timedelta(days=trial), setup_fee_charged=False, signed_up_at=datetime.utcnow())
     db.session.add(org)
     db.session.flush()
@@ -152,18 +206,50 @@ def signup():
     user.set_password(password)
     db.session.add(user)
     db.session.flush()
+    ok, why = send_verification(user, org)
+    if not ok:
+        db.session.rollback()
+        current_app.logger.error("Sign-up confirmation email failed: %s", why)
+        return jsonify({"error": "We couldn't send the confirmation email. Please try again later."}), 503
     audit(user, "client.signed_up", "organization", org.id, org_id=org.id, plan=plan, cycle=cycle)
     db.session.commit()
-    try:
-        from mailer import send_mail
-        send_mail(email, "Welcome to EstateCore",
-                  f"Hi {name},\n\n{company} is set up on the {PLANS[plan]['name']} plan with a free trial until "
-                  f"{org.trial_ends:%B %d, %Y}. Add a card any time before then on the Plan screen: nothing is charged "
-                  f"until the trial ends.\n\nSign in: {pc.base_url()}\n")
-    except Exception:
-        current_app.logger.warning("Welcome email couldn't be sent")
     access, refresh = _issue_tokens(user)
     return jsonify({"access_token": access, "refresh_token": refresh, "token": access, "user": _user_dict(user)}), 201
+
+
+@plans_bp.route("/signup/verify", methods=["POST"])
+def verify_email():
+    from itsdangerous import BadSignature, SignatureExpired
+    token = (request.get_json(silent=True) or {}).get("token") or ""
+    try:
+        d = _verify_serializer().loads(token, max_age=VERIFY_DAYS * 86400)
+    except (BadSignature, SignatureExpired):
+        return jsonify({"error": "That confirmation link is invalid or has expired. Sign in to get a new one."}), 400
+    user, org = db.session.get(User, d.get("uid")), db.session.get(Organization, d.get("org"))
+    if not user or not org or user.org_id != org.id or user.email.lower() != str(d.get("email", "")).lower():
+        return jsonify({"error": "That confirmation link is invalid or has expired. Sign in to get a new one."}), 400
+    if not org.signup_verified_at:
+        org.signup_verified_at = user.email_verified_at = datetime.utcnow()
+        audit(user, "client.email_verified", "organization", org.id, org_id=org.id)
+        db.session.commit()
+        from mailer import send_mail
+        send_mail(user.email, "Welcome to EstateCore",
+                  f"Hi {user.name},\n\n{org.name} is set up on the {PLANS.get(org.plan, {}).get('name', '')} plan with a free trial "
+                  f"until {org.trial_ends:%B %d, %Y}. Add a card any time before then on the Plan screen: nothing is charged "
+                  f"until the trial ends.\n\nSign in: {pc.base_url()}\n")
+    return jsonify({"ok": True, "message": "Your email is confirmed. Your free trial is on."})
+
+
+@plans_bp.route("/signup/resend-verification", methods=["POST"])
+@jwt_required()
+def resend_verification():
+    user, org = _owner_org()
+    if not org.signed_up_at or org.signup_verified_at:
+        return jsonify({"ok": True, "message": "Your email is already confirmed."})
+    ok, _ = send_verification(user, org)
+    if not ok:
+        return jsonify({"error": "We couldn't send the email right now. Try again in a few minutes."}), 503
+    return jsonify({"ok": True, "message": f"Sent a new link to {user.email}."})
 
 
 # ── the client's own plan ─────────────────────────────────────────────────────
@@ -181,7 +267,8 @@ def _owner_org():
 def plan_info(org):
     today = date.today()
     if is_exempt(org):
-        return {"exempt": True, "status": None, "plans": plan_catalog()}
+        return {"exempt": True, "status": None, "plans": plan_catalog(),
+                "email_verified": org is None or not org.signed_up_at or bool(org.signup_verified_at)}
     cycle = org.billing_cycle or "monthly"
     grace = pc.get_int("PLAN_GRACE_DAYS")
     out = {"exempt": False, "plan": org.plan, "plan_name": PLANS.get(org.plan, {}).get("name"), "cycle": cycle,
@@ -192,7 +279,8 @@ def plan_info(org):
            "setup_fee": 0.0 if org.setup_fee_charged else setup_fee(cycle), "setup_fee_charged": bool(org.setup_fee_charged),
            "past_due_since": org.past_due_since.isoformat() if org.past_due_since else None,
            "pause_on": (org.past_due_since + timedelta(days=grace)).isoformat() if org.past_due_since and org.plan_status == "past_due" else None,
-           "paused": is_paused(org), "plans": plan_catalog(), "stripe_ready": bool(_stripe_key())}
+           "paused": is_paused(org), "plans": plan_catalog(), "stripe_ready": bool(_stripe_key()),
+           "email_verified": not org.signed_up_at or bool(org.signup_verified_at)}
     return out
 
 
@@ -344,6 +432,19 @@ def change_plan():
                                        metadata={"kind": "plan", "org_id": str(org.id), "plan": plan, "cycle": cycle})
         except stripe.StripeError as e:
             return _stripe_failed(e)
+    if (org.billing_subscription_id and cycle == "monthly" and org.billing_cycle == "yearly" and org.setup_fee_charged
+            and org.setup_fee_paid_amount is not None and org.setup_fee_paid_at
+            and (date.today() - org.setup_fee_paid_at).days < 365):
+        # The lower setup fee came with the yearly plan; leaving it in the first year owes the difference.
+        diff = setup_fee("monthly") - float(org.setup_fee_paid_amount)
+        if diff > 0:
+            try:
+                stripe.InvoiceItem.create(customer=org.billing_customer_id, amount=to_cents(diff), currency="usd",
+                                          description="EstateCore setup fee difference (moved off the yearly plan)",
+                                          metadata={"estatecore": "setup_fee_difference"})
+                org.setup_fee_paid_amount = setup_fee("monthly")
+            except stripe.StripeError as e:
+                return _stripe_failed(e)
     old = (org.plan, org.billing_cycle)
     org.plan, org.billing_cycle = plan, cycle
     audit(user, "plan.changed", "organization", org.id, org_id=org.id, old=list(old), new=[plan, cycle])
@@ -409,10 +510,13 @@ def handle_event(event):
         org.billing_subscription_id = obj.get("subscription") or org.billing_subscription_id
         if (obj.get("metadata") or {}).get("setup_fee") == "1" and obj.get("payment_status") == "paid":
             org.setup_fee_charged = True
+            org.setup_fee_paid_amount = setup_fee(org.billing_cycle or "monthly")
+            org.setup_fee_paid_at = date.today()
         if org.plan_status in ("past_due", "suspended", "canceled") and obj.get("payment_status") == "paid":
             _unpause(org)
         audit(None, "plan.card_added", "organization", org.id, org_id=org.id)
         db.session.commit()
+        _one_trial_per_card(org)
         return True
     if etype.startswith("customer.subscription."):
         if (obj.get("metadata") or {}).get("kind") != "plan" and not Organization.query.filter_by(billing_subscription_id=obj.get("id")).first():
@@ -440,18 +544,28 @@ def handle_event(event):
         if not org or not obj.get("subscription") or obj.get("subscription") != org.billing_subscription_id:
             return False
         if etype == "invoice.created":
-            # the first real bill after the trial carries the one-time setup fee
-            if obj.get("status") == "draft" and obj.get("billing_reason") == "subscription_cycle" and not org.setup_fee_charged:
+            # The first real bill (after the trial, or when a trial is cut short) carries the one-time setup fee.
+            # It only counts as paid once that bill is paid; a voided or written-off bill puts it on the next one.
+            if (obj.get("status") == "draft" and obj.get("billing_reason") != "subscription_create"
+                    and not org.setup_fee_charged and not org.setup_fee_invoice_id):
                 fee = setup_fee(org.billing_cycle or "monthly")
                 if fee > 0:
                     _stripe_key()
                     stripe.InvoiceItem.create(customer=obj["customer"], invoice=obj["id"], amount=to_cents(fee), currency="usd",
-                                              description="EstateCore one-time setup fee")
-                org.setup_fee_charged = True
+                                              description="EstateCore one-time setup fee", metadata={"estatecore": "setup_fee"})
+                    org.setup_fee_invoice_id, org.setup_fee_paid_amount = obj["id"], fee
+                else:
+                    org.setup_fee_charged = True
                 db.session.commit()
         elif etype == "invoice.paid":
+            if org.setup_fee_invoice_id and obj.get("id") == org.setup_fee_invoice_id:
+                org.setup_fee_charged, org.setup_fee_paid_at = True, date.today()
             if (obj.get("amount_paid") or 0) > 0 or org.plan_status != "trialing":
                 _unpause(org)
+            db.session.commit()
+        elif etype in ("invoice.voided", "invoice.marked_uncollectible"):
+            if org.setup_fee_invoice_id and obj.get("id") == org.setup_fee_invoice_id and not org.setup_fee_charged:
+                org.setup_fee_invoice_id, org.setup_fee_paid_amount = None, None     # the next bill carries it
                 db.session.commit()
         elif etype == "invoice.payment_failed":
             first = not org.past_due_since
@@ -467,6 +581,33 @@ def handle_event(event):
     return False
 
 
+def _one_trial_per_card(org):
+    """A card that already had a free trial with another EstateCore account gets no second one: the trial ends now
+    and the plan (with its setup fee) is charged straight away."""
+    if not org.billing_subscription_id:
+        return
+    try:
+        _stripe_key()
+        sub = stripe.Subscription.retrieve(org.billing_subscription_id, expand=["default_payment_method"])
+        pm = sub.get("default_payment_method") or {}
+        fp = ((pm.get("card") or {}).get("fingerprint")) if isinstance(pm, dict) else None
+        if not fp:
+            return
+        org.card_fingerprint = fp
+        db.session.commit()
+        other = Organization.query.filter(Organization.card_fingerprint == fp, Organization.id != org.id,
+                                          Organization.signed_up_at.isnot(None)).first()
+        if other and sub.get("status") == "trialing":
+            stripe.Subscription.modify(org.billing_subscription_id, trial_end="now")
+            org.trial_ends = date.today()
+            audit(None, "plan.trial_ended_card_reused", "organization", org.id, org_id=org.id, other_org=other.id)
+            db.session.commit()
+            _tell_owner(org, "Your EstateCore plan has started",
+                        "This card was already used for an EstateCore free trial, so your plan starts today and is charged now.")
+    except stripe.StripeError:
+        current_app.logger.warning("Couldn't check the plan card for a repeated trial (org %s)", org.id)
+
+
 # ── daily: trial reminders, trials that ended without a card, pausing after the grace period ──
 
 def daily_check(today=None):
@@ -477,20 +618,28 @@ def daily_check(today=None):
         if org.plan_status == "trialing" and not org.billing_subscription_id and org.trial_ends:
             left = (org.trial_ends - today).days
             if left < 0:
-                _start_grace(org, since=org.trial_ends)
-                if org.plan_notice != "trial_over":
-                    org.plan_notice = "trial_over"
-                    db.session.commit()
-                    _tell_owner(org, "Your EstateCore trial has ended",
-                                f"Add a card on the Plan screen to keep using EstateCore. Your team's logins will be paused on "
-                                f"{org.past_due_since + timedelta(days=grace):%B %d} if no plan is set up by then. {pc.base_url()}/plan")
+                # No card by the end of the free trial: nothing was missed, so no grace period. Paused until a plan starts.
+                org.plan_status, org.past_due_since, org.suspended_at = "suspended", org.trial_ends, datetime.utcnow()
+                org.plan_notice = "trial_over"
+                audit(None, "plan.trial_ended_no_card", "organization", org.id, org_id=org.id)
+                db.session.commit()
+                _tell_owner(org, "Your EstateCore trial has ended",
+                            "Add a card on the Plan screen to keep using EstateCore; your team's logins are paused until then. "
+                            f"Tenants and gates keep working. {pc.base_url()}/plan")
                 done["trials_ended"] += 1
-            elif left <= 3 and org.plan_notice != "trial_3":
+                continue
+            if left <= 3 and org.plan_notice not in ("trial_3", "trial_1"):
                 org.plan_notice = "trial_3"
                 db.session.commit()
                 _tell_owner(org, f"Your EstateCore trial ends in {left} day{'s' if left != 1 else ''}",
                             f"Add a card on the Plan screen before {org.trial_ends:%B %d} to keep going. Nothing is charged until the "
-                            f"trial ends. {pc.base_url()}/plan")
+                            f"trial ends; without a card your team's logins pause then. {pc.base_url()}/plan")
+                done["trial_reminders"] += 1
+            elif left <= 1 and org.plan_notice == "trial_3":
+                org.plan_notice = "trial_1"
+                db.session.commit()
+                _tell_owner(org, "Your EstateCore trial ends tomorrow",
+                            f"Add a card on the Plan screen to keep going. {pc.base_url()}/plan")
                 done["trial_reminders"] += 1
         if org.plan_status in ("past_due", "canceled") and org.past_due_since:
             pause_on = org.past_due_since + timedelta(days=grace)

@@ -174,3 +174,9 @@ ml_models/
 .claude/settings.local.json
 .expo/
 logs/
+
+# Backups (contain the database and, when encrypted, secrets)
+backups/
+*.ecbak
+*.before-restore-*
+*.before-money-in-cents-*.bak

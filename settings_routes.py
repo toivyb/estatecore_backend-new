@@ -15,6 +15,13 @@ from whatsapp import send_whatsapp, whatsapp_configured
 settings_bp = Blueprint("settings", __name__)
 
 
+def _reauth(user, d):
+    """Where messages go and the keys that send them: changing them needs the login password again, and is logged."""
+    if not user.check_password(d.get("password") or ""):
+        return jsonify({"error": "Enter your own login password to change these settings", "code": "PASSWORD_REQUIRED"}), 403
+    return None
+
+
 def _view(org_id):
     s = get_settings(org_id)
     mc = mail_config(org_id)
@@ -46,15 +53,19 @@ def _view(org_id):
 @jwt_required()
 @require_roles("super_admin", "platform_admin")
 def get_all():
-    return jsonify(_view(ensure_org(get_current_user())))
+    return jsonify(_view(ensure_org(get_current_user(), personal=True)))
 
 
 @settings_bp.route("/settings/email", methods=["PUT"])
 @jwt_required()
 @require_roles("super_admin", "platform_admin")
 def put_email():
-    org = ensure_org(get_current_user())
+    user = get_current_user()
     d = request.get_json() or {}
+    denied = _reauth(user, d)
+    if denied:
+        return denied
+    org = ensure_org(user, personal=True)
     host = (d.get("smtp_host") or "").strip()
     err = check_public_host(host)
     if err:
@@ -65,6 +76,9 @@ def put_email():
         port = int(d.get("smtp_port") or 587)
     except (TypeError, ValueError):
         return jsonify({"error": "Port must be a number"}), 400
+    from audit import audit
+    audit(user, "settings.email_changed", "organization", org, org_id=org, host=host,
+          password_changed=bool(d.get("smtp_password")))
     save_settings(org, {"smtp_host": host, "smtp_port": port, "smtp_user": (d.get("smtp_user") or "").strip(),
                         "mail_from": d["mail_from"].strip(), "smtp_password": d.get("smtp_password")})
     return jsonify(_view(org))
@@ -75,7 +89,7 @@ def put_email():
 @require_roles("super_admin", "platform_admin")
 def test_email():
     user = get_current_user()
-    org = ensure_org(user)
+    org = ensure_org(user, personal=True)
     to = ((request.get_json() or {}).get("to") or user.email).strip()
     ok, msg = send_mail_detail(to, "EstateCore test email", "If you can read this, email is working.", org)
     return jsonify({"ok": ok, "message": msg if not ok else f"Test email sent to {to}"}), 200 if ok else 422
@@ -85,8 +99,12 @@ def test_email():
 @jwt_required()
 @require_roles("super_admin", "platform_admin")
 def put_whatsapp():
-    org = ensure_org(get_current_user())
+    user = get_current_user()
     d = request.get_json() or {}
+    denied = _reauth(user, d)
+    if denied:
+        return denied
+    org = ensure_org(user, personal=True)
     provider = d.get("provider")
     if provider not in ("twilio", "meta"):
         return jsonify({"error": "Choose Twilio or Meta (WhatsApp Cloud API)"}), 400
@@ -99,6 +117,9 @@ def put_whatsapp():
     csid = (d.get("twilio_content_sid") or "").strip()
     if csid and not re.fullmatch(r"HX[0-9a-fA-F]{32}", csid):
         return jsonify({"error": "The Twilio Content SID starts with HX followed by 32 characters"}), 400
+    from audit import audit
+    audit(user, "settings.whatsapp_changed", "organization", org, org_id=org, provider=provider,
+          token_changed=bool(d.get("token")))
     save_settings(org, {"whatsapp_provider": provider, "twilio_sid": (d.get("twilio_sid") or "").strip(),
                         "whatsapp_from": (d.get("whatsapp_from") or "").strip(),
                         "meta_phone_id": (d.get("meta_phone_id") or "").strip(), "whatsapp_token": d.get("token"),
@@ -111,7 +132,7 @@ def put_whatsapp():
 @jwt_required()
 @require_roles("super_admin", "platform_admin")
 def test_whatsapp():
-    org = ensure_org(get_current_user())
+    org = ensure_org(get_current_user(), personal=True)
     to = ((request.get_json() or {}).get("to") or "").strip()
     ok, msg = send_whatsapp(org, to, "EstateCore test message: WhatsApp is working.")
     return jsonify({"ok": ok, "message": msg if not ok else f"Test message sent to {to}"}), 200 if ok else 422

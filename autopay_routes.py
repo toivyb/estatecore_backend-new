@@ -239,12 +239,14 @@ def _failure_code(pi_or_err, account_id=None):
 def _record_autopay(invoice, org, pi, cents):
     """Save the outcome of an autopay PaymentIntent (succeeded or still processing) exactly once."""
     from payments.stripe_routes import refresh_paid, flag_overpaid
-    if PaymentRecord.query.filter_by(stripe_ref=pi["id"]).first():
+    if PaymentRecord.query.filter(PaymentRecord.stripe_ref == pi["id"],
+                                  PaymentRecord.method.in_(("stripe", "stripe_autopay", "stripe_autopay_ach"))).first():
         return None
     status = pi.get("status")
     if status == "succeeded":
         rec = PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=cents / 100,
-                            method="stripe_autopay", status="confirmed", stripe_ref=pi["id"])
+                            method="stripe_autopay", status="confirmed", stripe_ref=pi["id"],
+                            platform_fee=(pi.get("application_fee_amount") or 0) / 100)
         db.session.add(rec)
         db.session.flush()
         refresh_paid(invoice)
@@ -253,26 +255,41 @@ def _record_autopay(invoice, org, pi, cents):
         return "paid"
     if status == "processing":       # bank debit: settles in a few days
         rec = PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=cents / 100,
-                            method="stripe_autopay_ach", status="pending", stripe_ref=pi["id"])
+                            method="stripe_autopay_ach", status="pending", stripe_ref=pi["id"],
+                            platform_fee=(pi.get("application_fee_amount") or 0) / 100)
         db.session.add(rec)
         _notify(invoice.tenant_id, "Bank payment started", f"${cents / 100:.2f} is being debited from your bank. It can take a few days.")
         return "pending"
     return None
 
 
+LOOKBACK_PAGES = 10          # 10 x 100 charges over the last 40 days
+
+
 def _earlier_attempt(invoice, pm, org):
-    """A charge for this invoice that Stripe already has (e.g. our side lost the response) — never charge twice."""
+    """A charge for this invoice that Stripe already has (e.g. our side lost the response) — never charge twice.
+    Reads every page of the customer's recent charges; if there are too many to read them all, or Stripe can't
+    be asked, the answer is 'unknown' and nothing is charged today."""
+    since = int((datetime.utcnow() - timedelta(days=40)).timestamp())
+    after = None
     try:
-        since = int((datetime.utcnow() - timedelta(days=40)).timestamp())
-        found = stripe.PaymentIntent.list(customer=pm.stripe_customer_id, created={"gte": since}, limit=100,
-                                          stripe_account=org.stripe_account_id)
+        for _ in range(LOOKBACK_PAGES):
+            args = {"customer": pm.stripe_customer_id, "created": {"gte": since}, "limit": 100,
+                    "stripe_account": org.stripe_account_id}
+            if after:
+                args["starting_after"] = after
+            found = stripe.PaymentIntent.list(**args)
+            rows = found.get("data") or []
+            for pi in rows:
+                meta = pi.get("metadata") or {}
+                if meta.get("invoice_id") == str(invoice.id) and meta.get("autopay") and pi.get("status") in ("succeeded", "processing", "requires_capture"):
+                    return pi
+            if not found.get("has_more") or not rows:
+                return None
+            after = rows[-1].get("id")
     except stripe.StripeError:
         return "unknown"                 # can't tell: don't risk a second charge today
-    for pi in (found.get("data") or []):
-        meta = pi.get("metadata") or {}
-        if meta.get("invoice_id") == str(invoice.id) and meta.get("autopay") and pi.get("status") in ("succeeded", "processing", "requires_capture"):
-            return pi
-    return None
+    return "unknown"                     # more charges than we are willing to read through: don't guess
 
 
 def remaining_due_safe(inv):
@@ -424,7 +441,8 @@ def handle_connect_event(etype, obj, account_id):
         org = Organization.query.get(inv.org_id) if inv and inv.org_id else None
         if not inv or not org or org.stripe_account_id != account_id:
             return True                  # not this account's bill: ignore
-        rec = PaymentRecord.query.filter_by(stripe_ref=obj.get("id")).first()
+        rec = PaymentRecord.query.filter(PaymentRecord.stripe_ref == obj.get("id"),
+                                         PaymentRecord.method.in_(("stripe", "stripe_autopay", "stripe_autopay_ach"))).first()
         if rec is None:                  # our side never saw the answer (lost response): record it now
             if etype in ("payment_intent.succeeded", "payment_intent.processing"):
                 _record_autopay(inv, org, obj, int(obj.get("amount_received") or obj.get("amount") or 0))

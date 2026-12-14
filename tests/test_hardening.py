@@ -192,7 +192,7 @@ def test_dispute_flags_payment_and_alerts_landlord(client, world, monkeypatch):
     send = lambda b: client.post("/payments/connect/webhook", data=b, headers={"Stripe-Signature": _sign(b)})
     send(_connect_event("checkout.session.completed", {"id": "cs", "payment_status": "paid", "amount_total": 100000,
                                                        "currency": "usd", "metadata": {"invoice_id": str(inv)}}))
-    send(_connect_event("charge.dispute.created", {"id": "dp_1", "charge": "ch_1", "metadata": {"invoice_id": str(inv)}}))
+    send(_connect_event("charge.dispute.created", {"id": "dp_1", "charge": "ch_1", "amount": 100000, "metadata": {"invoice_id": str(inv)}}))
     assert M.RentInvoice.query.get(inv).is_paid is False
     assert {p.status for p in M.PaymentRecord.query.filter_by(invoice_id=inv, method="stripe")} == {"disputed"}
 

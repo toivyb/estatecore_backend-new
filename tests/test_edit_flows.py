@@ -1,4 +1,4 @@
-from tests.conftest import login
+from tests.conftest import first_admin, login
 
 
 def _mk(client, h, email, plate=None):
@@ -9,7 +9,7 @@ def _mk(client, h, email, plate=None):
 
 
 def test_duplicate_plate_is_rejected(client, world):
-    h = login(client, "root@test.com")
+    h = first_admin(client)
     assert _mk(client, h, "a@test.com", "ABC 123").status_code == 201
     r = _mk(client, h, "b@test.com", "abc-123")          # same plate, different spelling
     assert r.status_code == 409 and r.get_json()["code"] == "PLATE_TAKEN"
@@ -20,7 +20,7 @@ def test_duplicate_plate_is_rejected(client, world):
 
 
 def test_edit_property_and_end_lease(client, world):
-    h = login(client, "root@test.com")
+    h = first_admin(client)
     pid = client.post("/properties", json={"name": "Elm", "address": "1 A St", "units": 2, "monthly_rent": 900}, headers=h).get_json()["id"]
     r = client.put(f"/properties/{pid}", json={"name": "Elm Court", "address": "2 B St"}, headers=h)
     assert r.status_code == 200 and r.get_json()["name"] == "Elm Court"

@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, TextInput, ActivityIndicator, Alert, RefreshControl } from 'react-native';
 import { clientService } from '../api/services';
 import FormModal from '../components/FormModal';
+import { Chips } from '../components/Pickers';
 
 export default function ClientsScreen({ navigation }) {
   const [rows, setRows] = useState([]);
@@ -52,10 +53,13 @@ export default function ClientsScreen({ navigation }) {
           { key: 'owner_name', label: 'Owner name', placeholder: 'optional' },
           { key: 'owner_email', label: 'Owner login email', keyboard: 'email-address', placeholder: 'optional, lets them log in' },
           { key: 'owner_password', label: 'Owner temporary password (12+ characters)', secure: true, placeholder: 'needed if you add an email' },
+          { key: 'plan', label: 'Plan (starts with the free trial)', type: 'custom', render: (val, set) => (
+            <Chips options={[['essentials', 'Essentials'], ['access', 'Access'], ['complete', 'Complete'], ['free', 'Free (no plan)']].map(([key, label]) => ({ key, label }))}
+              value={val || 'essentials'} onChange={set} />) },
         ]}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
-          const c = await clientService.create({ name: v.name, owner_name: v.owner_name || '', owner_email: v.owner_email || '', owner_password: v.owner_password || '' });
+          const c = await clientService.create({ name: v.name, owner_name: v.owner_name || '', owner_email: v.owner_email || '', owner_password: v.owner_password || '', plan: v.plan || 'essentials' });
           await load(true);
           navigation.navigate('ClientDetail', { id: c.id, name: c.name });
         }} />

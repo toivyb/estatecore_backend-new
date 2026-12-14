@@ -94,6 +94,8 @@ def assign_request(rid):
     req = req.first_or_404()
     data = request.get_json() or {}
     org = Property.query.get(req.property_id).org_id
+    if org is None:
+        return jsonify({"error": "This building isn't part of a client yet"}), 400
     if data.get("category"):
         req.category = data["category"] if data["category"] in TRADES else req.category
     if data.get("staff_id"):

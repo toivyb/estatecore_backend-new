@@ -1,8 +1,9 @@
-"""Self-healing for the platform operator's login.
+"""Platform admin logins are only ever made explicitly.
 
-After the owner/platform split, a legacy 'super_admin' with no organisation (the operator) would see empty lists.
-On every start we make sure such logins become 'platform_admin', and anything listed in PLATFORM_ADMIN_EMAILS
-(comma separated, in .env) is platform_admin too. Idempotent, and it signs those users out once so tokens match.
+A login becomes 'platform_admin' only when its email is listed in PLATFORM_ADMIN_EMAILS (Server settings or .env)
+AND it doesn't belong to a client organisation (a client's own login, e.g. one created by self sign-up with that
+email, is never promoted). scripts/promote_platform_admin.py does the same by hand. Nothing is promoted just
+because it has no organisation. Idempotent, and it signs promoted users out once so their tokens match.
 """
 import logging
 import os
@@ -16,9 +17,10 @@ def heal_platform_admins():
     try:
         import platform_config
         wanted = {e.strip().lower() for e in (platform_config.get("PLATFORM_ADMIN_EMAILS") or "").split(",") if e.strip()}
-        users = User.query.filter(User.role == "super_admin", User.org_id.is_(None)).all()
+        users = []
         if wanted:
-            users += User.query.filter(db.func.lower(User.email).in_(wanted), User.role != "platform_admin").all()
+            users = User.query.filter(db.func.lower(User.email).in_(wanted), User.role != "platform_admin",
+                                      User.org_id.is_(None), User.is_active.isnot(False)).all()
         seen = set()
         for u in users:
             if u.id in seen:

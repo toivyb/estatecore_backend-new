@@ -260,6 +260,9 @@ def _gate_from_key():
         return None
     g = Gate.query.filter_by(key_hash=hash_key(supplied), is_active=True).first()
     if g:
+        from plans import device_allowed
+        if not device_allowed(g.org_id, "access"):
+            return None                  # the client's plan no longer includes gates: the key stops working
         g.last_seen = datetime.utcnow()
     return g
 

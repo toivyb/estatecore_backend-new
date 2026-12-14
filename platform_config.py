@@ -14,7 +14,7 @@ from datetime import datetime
 
 from flask import has_app_context
 
-# key: (section, label, kind, extra) — kind: secret | text | int | number | url | emails | country | tz | yesno
+# key: (section, label, kind, extra) — kind: secret | text | int | number | url | emails | country | tz | yesno | folder
 FIELDS = {
     # Payments (Stripe)
     "STRIPE_SECRET_KEY": ("payments", "Stripe secret key", "secret",
@@ -82,13 +82,19 @@ FIELDS = {
     "PLAN_SETUP_FEE_YEARLY": ("plans", "Setup fee on a yearly plan ($)", "number", {"min": 0, "max": 100000, "default": 495}),
     "PLAN_GRACE_DAYS": ("plans", "Days a missed payment is allowed before the client's staff logins are paused", "int",
                         {"min": 0, "max": 90, "default": 30}),
+    # Backups
+    "BACKUP_PASSWORD": ("backup", "Backup password", "secret",
+                        {"hint": "encrypts backups and lets them include the server file and keys. Write it down: a backup can't be opened without it"}),
+    "BACKUP_OFFSITE_DIR": ("backup", "Off-site copy folder", "folder",
+                           {"hint": "a folder that leaves this computer, e.g. your OneDrive/Google Drive folder or a NAS share (\\\\nas\\backups)"}),
+    "BACKUP_KEEP_DAYS": ("backup", "Backups to keep on this computer", "int", {"min": 3, "max": 90, "default": 14}),
     # Monitoring
     "SENTRY_DSN": ("monitoring", "Sentry error-monitoring DSN", "secret",
                    {"pattern": r"https://[A-Za-z0-9]+@[A-Za-z0-9.\-]+(/[0-9]+)", "hint": "https://…@….ingest.sentry.io/123"}),
 }
 SECTIONS = [("payments", "Payments (Stripe)"), ("site", "Web address"), ("rent", "Rent rules"),
             ("devices", "Gates & cameras"), ("logins", "Sign-in, logins & uploads"), ("bills", "Building bills inbox"),
-            ("plans", "Client plans & sign-up"), ("monitoring", "Monitoring")]
+            ("plans", "Client plans & sign-up"), ("backup", "Backups"), ("monitoring", "Monitoring")]
 SERVER_ONLY = ["SECRET_KEY", "JWT_SECRET_KEY", "DATABASE_URL", "INTEGRATION_ENC_KEY", "FLASK_ENV", "FLASK_DEBUG"]
 
 _cache = {"at": 0.0, "data": None}
@@ -232,7 +238,15 @@ def view():
                 item.update(value=v if v is not None else "")
             items.append(item)
         out.append({"id": sec, "title": title, "fields": items})
-    return {"sections": out, "server_only": SERVER_ONLY, "public_url": base_url(),
+    problem = None
+    try:
+        from extensions import db
+        from models import JobStatus
+        row = db.session.get(JobStatus, "secrets")
+        problem = row.detail if row and row.ok is False else None
+    except Exception:
+        pass
+    return {"sections": out, "server_only": SERVER_ONLY, "public_url": base_url(), "secrets_problem": problem,
             "webhooks": {"platform": f"{base_url()}/api/payments/webhook",
                          "connect": f"{base_url()}/api/payments/connect/webhook"}}
 
@@ -268,6 +282,14 @@ def _check(key, raw):
         if not re.fullmatch(r"[A-Za-z]{2}", v):
             return None, f"{label}: use the 2-letter country code, e.g. US"
         return v.upper(), None
+    if kind == "folder":
+        root = os.path.dirname(os.path.abspath(__file__))
+        if not os.path.isabs(v) or not os.path.isdir(v):
+            return None, f"{label}: that folder doesn't exist on the server ({v})"
+        real = os.path.realpath(v)
+        if real == root or real.startswith(root + os.sep):
+            return None, f"{label}: choose a folder outside the app's own folder"
+        return v, None
     if kind == "yesno":
         low = v.lower()
         if low in ("yes", "y", "true", "1", "on"):
@@ -330,7 +352,10 @@ def save(updates, clear=(), user=None):
     row.data_encrypted = encrypt_config(cur)
     row.updated_at = datetime.utcnow()
     row.updated_by = getattr(user, "id", None)
-    db.session.commit()
+    if user is not None:
+        from audit import audit
+        audit(user, "platform.settings_changed", "platform_config", 1, keys=changed)      # names only, never values;
+    db.session.commit()                                                                  # saved in the same commit as the change
     clear_cache()
     apply_stripe()
     if "PLATFORM_ADMIN_EMAILS" in changed:

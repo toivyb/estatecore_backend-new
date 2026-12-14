@@ -13,8 +13,12 @@ def _uploads(tmp_path, monkeypatch):
     monkeypatch.setenv("UPLOAD_FOLDER", str(tmp_path / "up"))
 
 
+_PDFS = {}
+
+
 def _upload(client, headers, text=CONED, pid=None, name="bill.pdf"):
-    data = {"file": (io.BytesIO(_pdf_bytes(text)), name)}
+    # the PDF writer stamps the creation time, so the same text is not always the same bytes: keep one copy per text
+    data = {"file": (io.BytesIO(_PDFS.setdefault(text, _pdf_bytes(text))), name)}
     if pid:
         data["property_id"] = str(pid)
     return client.post("/bills/upload", data=data, headers=headers, content_type="multipart/form-data")
@@ -155,13 +159,63 @@ def test_email_to_a_building_address_is_filed_there(app, client, auth, world, mo
     assert BuildingBill.query.filter_by(vendor="Spectrum").one().amount == 189.98
 
 
-def test_forward_from_a_staff_login_goes_to_their_client(app, world):
+def _email_auth(to, attach, sender, results, mid):
+    m = EmailMessage()
+    for r in results:
+        m["Authentication-Results"] = r
+    m["From"], m["To"], m["Subject"], m["Message-ID"] = sender, to, "fwd", mid
+    m.set_content("fwd")
+    m.add_attachment(attach, maintype="application", subtype="pdf", filename="bill.pdf")
+    return m.as_bytes()
+
+
+def test_forward_to_plain_address_needs_a_proven_staff_sender(app, world):
     import bills
     from models import BuildingBill
-    n, _ = bills.handle_message(_email("bills@example.com", _pdf_bytes(WATER), sender="adminB@test.com", subject="fwd"))
-    assert n == 1 and BuildingBill.query.one().org_id == world["B"]["org"]
-    # a stranger forwarding to the plain address is ignored
-    assert bills.handle_message(_email("bills@example.com", _pdf_bytes(CONED), sender="x@evil.com", subject="y"))[0] == 0
+    # just a From header: anyone could write that, so it's ignored
+    n, why = bills.handle_message(_email("bills@example.com", _pdf_bytes(WATER), sender="adminB@test.com", subject="fwd"))
+    assert n == 0 and BuildingBill.query.count() == 0
+    # a fake "pass" lower down doesn't count: only the mailbox provider's own (topmost) result does
+    fake = _email_auth("bills@example.com", _pdf_bytes(WATER), "adminB@test.com",
+                       ["mx.google.com; dmarc=fail (p=NONE) header.from=test.com", "evil; dmarc=pass header.from=test.com"], "<a1@x>")
+    assert bills.handle_message(fake)[0] == 0
+    ok = _email_auth("bills@example.com", _pdf_bytes(WATER), "adminB@test.com",
+                     ["mx.google.com; spf=pass smtp.mailfrom=test.com; dmarc=pass (p=REJECT) header.from=test.com"], "<a2@x>")
+    assert bills.handle_message(ok)[0] == 1 and BuildingBill.query.one().org_id == world["B"]["org"]
+    # a proven sender who isn't anyone's staff is ignored
+    other = _email_auth("bills@example.com", _pdf_bytes(CONED), "x@evil.com",
+                        ["mx.google.com; dmarc=pass header.from=evil.com"], "<a3@x>")
+    assert bills.handle_message(other)[0] == 0
+
+
+def test_message_id_dedupe_is_per_client_and_senders_are_limited(app, world, monkeypatch):
+    import bills
+    from extensions import db
+    from models import BuildingBill, Property
+    pa, pb = db.session.get(Property, world["A"]["prop"]), db.session.get(Property, world["B"]["prop"])
+    bills.ensure_token(pa); bills.ensure_token(pb); db.session.commit()
+    a = _email(f"bills+{pa.bills_token}@example.com", _pdf_bytes(CONED), subject="same")
+    b = a.replace(pa.bills_token.encode(), pb.bills_token.encode())          # same Message-ID, other client
+    assert bills.handle_message(a)[0] == 1
+    assert bills.handle_message(b)[0] == 1                                   # not blocked by the other client's e-mail
+    monkeypatch.setattr(bills, "SENDER_PER_HOUR", 1)
+    c = _email(f"bills+{pa.bills_token}@example.com", _pdf_bytes(WATER), subject="another")
+    assert bills.handle_message(c) == (0, "too many from one sender")
+    monkeypatch.setattr(bills, "ORG_STORAGE_BYTES", 10)
+    monkeypatch.setattr(bills, "SENDER_PER_HOUR", 99)
+    d = _email(f"bills+{pa.bills_token}@example.com", _pdf_bytes(WATER), subject="third")
+    assert bills.handle_message(d) == (0, "the client's bill storage is full")
+    assert BuildingBill.query.count() == 2
+
+
+def test_huge_pictures_and_pages_are_not_decoded():
+    from io import BytesIO
+    from PIL import Image
+    from bill_reader import extract_text
+    buf = BytesIO()
+    Image.new("1", (8000, 8000)).save(buf, "PNG")                           # 64 MP, tiny file
+    text, note = extract_text(buf.getvalue(), ".png")
+    assert text == "" and "too large" in note
 
 
 def test_poll_inbox_reads_unseen_and_marks_them_read(app, world, monkeypatch):
@@ -214,3 +268,89 @@ def test_settings_include_bills_inbox(client, auth):
     r = client.post("/platform/settings/test-bills-inbox", headers=auth.root)
     assert r.status_code == 422 and "Fill in" in r.get_json()["message"]
     assert client.post("/bills/check-inbox", headers=auth.adminA).status_code == 403
+
+
+def test_usage_spike_with_flat_dollars_is_flagged(app, client, auth, world):
+    base = date(2026, 6, 1)
+    for i in range(3):
+        _confirmed(app, world, 200.0, base + timedelta(days=30 * i), usage=1000)
+    new = _confirmed(app, world, 205.0, base + timedelta(days=90), usage=1900, status="review")    # estimated bill: same $
+    out = client.patch(f"/bills/{new.id}", json={"confirm": True}, headers=auth.adminA).get_json()
+    assert out["alert_level"] == "spike" and "Usage is up 90%" in out["alert"] and "estimated" in out["alert"]
+
+
+def test_a_longer_bill_is_compared_per_day(app, client, auth, world):
+    from extensions import db
+    base = date(2026, 6, 1)
+    for i in range(3):
+        b = _confirmed(app, world, 280.0, base + timedelta(days=28 * (i + 1)), usage=None)
+        b.period_start = b.period_end - timedelta(days=28)
+    db.session.commit()
+    new = _confirmed(app, world, 420.0, base + timedelta(days=28 * 4 + 14), status="review")     # 42 days: $10/day as before
+    new.period_start = new.period_end - timedelta(days=42)
+    db.session.commit()
+    out = client.patch(f"/bills/{new.id}", json={"confirm": True}, headers=auth.adminA).get_json()
+    assert out["alert_level"] is None
+
+
+def _fake_mailbox(monkeypatch, msg):
+    import bills
+
+    class FakeIMAP:
+        stored = []
+        def uid(self, cmd, *args):
+            if cmd == "search":
+                return "OK", [b"7"]
+            if cmd == "fetch" and "SIZE" in args[1]:
+                return "OK", [b"7 (UID 7 RFC822.SIZE %d)" % len(msg)]
+            if cmd == "fetch":
+                return "OK", [(b"7 (UID 7 BODY[] {%d}" % len(msg), msg), b")"]
+            if cmd == "store":
+                FakeIMAP.stored.append(args)
+                return "OK", []
+        def logout(self):
+            pass
+    monkeypatch.setattr(bills, "inbox_ready", lambda: True)
+    monkeypatch.setattr(bills, "_connect", lambda: FakeIMAP())
+    bills._FAILED_TRIES.clear()
+    return FakeIMAP
+
+
+def test_an_email_that_fails_stays_unread_and_is_tried_again(app, world, monkeypatch):
+    import bills
+    fake = _fake_mailbox(monkeypatch, b"Subject: x\r\n\r\nbody")
+    calls = []
+
+    def boom(raw):
+        calls.append(1)
+        raise RuntimeError("database hiccup")
+    monkeypatch.setattr(bills, "handle_message", boom)
+    out = bills.poll_inbox()
+    assert out["errors"] == 1 and fake.stored == []                  # not marked read: the next check tries it again
+    bills.poll_inbox()
+    assert fake.stored == []
+    out = bills.poll_inbox()                                         # third failure: given up on, so it can't block the mailbox
+    assert len(calls) == 3 and out["gave_up"] == 1 and len(fake.stored) == 1
+
+
+def test_an_email_that_works_after_a_failure_is_marked_read(app, world, monkeypatch):
+    import bills
+    fake = _fake_mailbox(monkeypatch, b"Subject: x\r\n\r\nbody")
+    results = iter([RuntimeError("once"), (0, "not a bill")])
+
+    def flaky(raw):
+        r = next(results)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(bills, "handle_message", flaky)
+    bills.poll_inbox()
+    assert fake.stored == []
+    bills.poll_inbox()
+    assert len(fake.stored) == 1 and not bills._FAILED_TRIES
+
+
+def test_export_link_works_once(app, client, auth, world):
+    url = client.post("/reports/link", json={"type": "bills"}, headers=auth.adminA).get_json()["url"]
+    assert client.get(url).status_code == 200
+    assert client.get(url).status_code == 401

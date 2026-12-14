@@ -31,6 +31,9 @@ from money import money_round
 STAFF_ROLES = ("super_admin", "property_admin", "property_manager")
 MAX_EMAIL_BYTES = 30 * 1024 * 1024
 MIN_IMAGE_BYTES = 40_000          # smaller pictures in an e-mail are logos and signatures, not bills
+SENDER_PER_HOUR = 30              # bills from one sending address in an hour, per client
+ORG_EMAIL_PER_DAY = 300           # e-mailed bills per client per day
+ORG_STORAGE_BYTES = int(__import__("os").environ.get("BILLS_STORAGE_MB", "2048")) * 1024 * 1024
 
 
 # ── addresses ────────────────────────────────────────────────────────────────
@@ -66,6 +69,10 @@ def inbox_ready():
 
 # ── creating a bill ───────────────────────────────────────────────────────────
 
+class QuotaFull(Exception):
+    pass
+
+
 def _guess_property(org_id, account_number):
     if account_number:
         prev = (BuildingBill.query.filter(BuildingBill.org_id == org_id, BuildingBill.account_number == account_number,
@@ -92,6 +99,10 @@ def create_bill(org_id, *, data=None, ext=None, file_name=None, body_text=None, 
                         file_sha256=sha, created_at=datetime.utcnow())
     note = None
     if data:
+        used = db.session.query(db.func.coalesce(db.func.sum(BuildingBill.file_bytes), 0)).filter(BuildingBill.org_id == org_id).scalar()
+        if (used or 0) + len(data) > ORG_STORAGE_BYTES:
+            raise QuotaFull("This client's space for bill files is full. Remove old bills or ask us for more space.")
+        bill.file_bytes = len(data)
         from uploads import save_bytes, stored_path
         name = f"{org_id}/{secrets.token_hex(8)}{ext}"
         save_bytes(f"bills/{name}", data)
@@ -163,8 +174,19 @@ def _when(b):
     return b.period_end or b.bill_date or b.due_date
 
 
+def _days(b):
+    if b.period_start and b.period_end and (b.period_end - b.period_start).days > 0:
+        return (b.period_end - b.period_start).days
+    return None
+
+
 def spike_check(bill):
-    """Compare a confirmed bill with the same account's earlier bills. Sets alert/alert_level; returns the level."""
+    """Compare a confirmed bill with the same account's earlier bills. Sets alert/alert_level; returns the level.
+
+    Flags a bill when the money OR the usage is well above the last 3 bills (usage alone catches a leak hidden by
+    estimated billing, where the dollars stay flat). When every bill compared has its service dates, amounts are
+    compared per day, so a 35-day bill isn't 'higher' than a 28-day one just for being longer. A bill in line with
+    the same time last year is only noted (heating/cooling seasons), not flagged."""
     import platform_config as pc
     bill.alert_level, bill.alert = None, None
     when = _when(bill)
@@ -182,34 +204,49 @@ def spike_check(bill):
     if len(recent) < 2:
         return None
     limit = pc.get_float("BILLS_SPIKE_PERCENT") / 100.0
-    avg = sum(b.amount for b in recent) / len(recent)
-    if avg <= 0 or bill.amount <= avg * (1 + limit):
-        return None
-    up = (bill.amount / avg - 1) * 100
-    msg = f"${bill.amount:,.2f} is {up:.0f}% above the last {len(recent)} bills (average ${money_round(avg):,.2f})."
-    # usage tells a leak or meter problem apart from a price rise
+    per_day = _days(bill) is not None and all(_days(b) for b in recent)
+    norm = (lambda b, v: v / _days(b)) if per_day else (lambda b, v: v)
+    unit_word = " a day" if per_day else ""
+
+    avg = sum(norm(b, b.amount) for b in recent) / len(recent)
+    cur = norm(bill, bill.amount)
+    money_up = (cur / avg - 1) if avg > 0 else 0.0
+
     with_usage = [b for b in recent if b.usage and b.usage_unit == bill.usage_unit]
-    if bill.usage and with_usage:
-        u_avg = sum(b.usage for b in with_usage) / len(with_usage)
-        if u_avg > 0:
-            u_up = (bill.usage / u_avg - 1) * 100
-            unit = bill.usage_unit or ""
-            if u_up >= limit * 100:
-                msg += f" Usage is up {u_up:.0f}% ({u_avg:,.0f} → {bill.usage:,.0f} {unit}): check for a leak, a stuck meter or a wrong reading."
-            else:
-                msg += f" Usage is about normal ({bill.usage:,.0f} {unit}), so the price went up."
+    u_avg = sum(norm(b, b.usage) for b in with_usage) / len(with_usage) if bill.usage and with_usage else 0.0
+    u_cur = norm(bill, bill.usage) if bill.usage else 0.0
+    usage_up = (u_cur / u_avg - 1) if u_avg > 0 else 0.0
+    unit = bill.usage_unit or ""
+
+    if money_up <= limit and usage_up < limit:
+        return None
+    parts = []
+    if money_up > limit:
+        parts.append(f"${cur:,.2f}{unit_word} is {money_up * 100:.0f}% above the last {len(recent)} bills "
+                     f"(average ${money_round(avg):,.2f}{unit_word}).")
+    if usage_up >= limit:
+        parts.append(f"Usage is up {usage_up * 100:.0f}% ({u_avg:,.0f} → {u_cur:,.0f} {unit}{unit_word}): check for a leak, "
+                     "a stuck meter or a wrong reading.")
+        if money_up <= limit:
+            parts.append("The bill itself looks normal, which can happen with estimated readings: the higher usage may "
+                         "show up on a later bill.")
+    elif money_up > limit and with_usage:
+        parts.append(f"Usage is about normal ({u_cur:,.0f} {unit}{unit_word}), so the price went up.")
     # the same time last year: heating and cooling bills rise every winter/summer
     year_ago = when - timedelta(days=365)
     last_year = [b for b in earlier if abs((_when(b) - year_ago).days) <= 20]
     if last_year:
         ly = min(last_year, key=lambda b: abs((_when(b) - year_ago).days))
-        if bill.amount <= ly.amount * (1 + limit):
+        ly_ok_money = money_up <= limit or (cur <= norm(ly, ly.amount) * (1 + limit) if (not per_day or _days(ly)) else False)
+        ly_ok_usage = usage_up < limit or (bool(ly.usage) and ly.usage_unit == bill.usage_unit and
+                                           (not per_day or _days(ly)) and u_cur <= norm(ly, ly.usage) * (1 + limit))
+        if ly_ok_money and ly_ok_usage:
             bill.alert_level = "seasonal"
-            bill.alert = (f"Higher than recent months (average ${money_round(avg):,.2f}) but in line with the same time last year "
-                          f"(${ly.amount:,.2f}).")
+            bill.alert = (f"Higher than recent months but in line with the same time last year (${ly.amount:,.2f}"
+                          f"{f', {ly.usage:,.0f} {unit}' if ly.usage else ''}).")[:500]
             return "seasonal"
-        msg += f" Last year at this time it was ${ly.amount:,.2f}."
-    bill.alert_level, bill.alert = "spike", msg[:500]
+        parts.append(f"Last year at this time it was ${ly.amount:,.2f}.")
+    bill.alert_level, bill.alert = "spike", " ".join(parts)[:500]
     return "spike"
 
 
@@ -269,8 +306,26 @@ _TOKEN_RE = re.compile(r"\+([bc][0-9a-f]{10})@", re.I)
 _ROUTE_HEADERS = ("Delivered-To", "X-Original-To", "Envelope-To", "X-Envelope-To", "X-Forwarded-To", "Resent-To", "To", "Cc")
 
 
+def _authenticated_sender(msg):
+    """The From address, only if the receiving mail server says the message passed DMARC for that domain.
+    Only the topmost Authentication-Results header counts: that one is added by our own mailbox provider
+    (anything lower down could have been written by the sender)."""
+    sender = email.utils.parseaddr(str(msg.get("From") or ""))[1].strip().lower()
+    results = msg.get_all("Authentication-Results") or []
+    if not sender or "@" not in sender or not results:
+        return None
+    top = str(results[0]).lower()
+    domain = sender.split("@", 1)[1]
+    m = re.search(r"dmarc=(\w+)[^;]*?header\.from=([^\s;]+)", top)
+    if m and m.group(1) == "pass" and m.group(2).strip().rstrip(".") == domain:
+        return sender
+    return None
+
+
 def route(msg):
-    """(org_id, property_id) this e-mail belongs to, or (None, None)."""
+    """(org_id, property_id) this e-mail belongs to, or (None, None).
+    A bill counts only when sent to a building's or client's own bills address, or forwarded to the plain
+    mailbox address by one of a client's staff logins from a mail server that proves it's really them (DMARC)."""
     for h in _ROUTE_HEADERS:
         for value in msg.get_all(h) or []:
             for tok in _TOKEN_RE.findall(str(value)):
@@ -281,8 +336,7 @@ def route(msg):
                 o = Organization.query.filter_by(bills_token=tok).first()
                 if o:
                     return o.id, None
-    # forwarded to the plain address by one of a client's own staff logins
-    sender = email.utils.parseaddr(str(msg.get("From") or ""))[1].strip().lower()
+    sender = _authenticated_sender(msg)
     if sender:
         u = User.query.filter(db.func.lower(User.email) == sender, User.role.in_(STAFF_ROLES)).first()
         if u and u.org_id and u.is_active is not False:
@@ -310,12 +364,21 @@ def handle_message(raw):
     from uploads import sniff_document
     msg = email.message_from_bytes(raw, policy=email.policy.default)
     mid = str(msg.get("Message-ID") or "").strip() or ("sha:" + hashlib.sha256(raw).hexdigest())
-    if BuildingBill.query.filter(BuildingBill.message_key.like(mid[:280] + "#%")).first():
-        return 0, "already added"
     org_id, property_id = route(msg)
     if not org_id:
         return 0, "not sent to a building's bills address"
+    if BuildingBill.query.filter(BuildingBill.org_id == org_id, BuildingBill.message_key.like(mid[:280] + "#%")).first():
+        return 0, "already added"
     sender, subject = str(msg.get("From") or ""), str(msg.get("Subject") or "")
+    addr = email.utils.parseaddr(sender)[1].strip().lower()[:255]
+    now = datetime.utcnow()
+    recent = BuildingBill.query.filter(BuildingBill.org_id == org_id, BuildingBill.source == "email",
+                                       BuildingBill.created_at >= now - timedelta(days=1))
+    if recent.count() >= ORG_EMAIL_PER_DAY:
+        return 0, "too many e-mailed bills today"
+    if addr and recent.filter(BuildingBill.created_at >= now - timedelta(hours=1),
+                              db.func.lower(BuildingBill.email_from).like(f"%{addr}%")).count() >= SENDER_PER_HOUR:
+        return 0, "too many from one sender"
     pdfs, pictures = [], []
     for part in msg.walk():
         if part.is_multipart() or part.get_content_maintype() not in ("application", "image"):
@@ -335,8 +398,12 @@ def handle_message(raw):
     for i, (name, data, ext) in enumerate(use[:5]):
         if len(data) > limit:
             continue
-        bill, dup = create_bill(org_id, data=data, ext=ext, file_name=name, property_id=property_id, source="email",
-                                email_from=sender, email_subject=subject, message_key=f"{mid[:280]}#{i}")
+        try:
+            bill, dup = create_bill(org_id, data=data, ext=ext, file_name=name, property_id=property_id, source="email",
+                                    email_from=sender, email_subject=subject, message_key=f"{mid[:280]}#{i}")
+        except QuotaFull:
+            db.session.rollback()
+            return added, "the client's bill storage is full"
         added += 0 if dup is bill else 1
     if use:
         return added, None if added else "copy of a bill already added"
@@ -388,6 +455,10 @@ def _set_status(ok, detail):
     db.session.commit()
 
 
+_FAILED_TRIES = {}          # mailbox uid -> how many times reading it failed (in this run of the server)
+MAX_TRIES = 3
+
+
 def poll_inbox(limit=40):
     """Read unread e-mails in the bills mailbox, file the bills, mark each e-mail read. Returns a summary dict."""
     if not inbox_ready():
@@ -405,6 +476,7 @@ def poll_inbox(limit=40):
         uids = data[0].split()[:limit] if typ == "OK" and data and data[0] else []
         for uid in uids:
             out["emails"] += 1
+            handled = True
             try:
                 typ, sz = m.uid("fetch", uid, "(RFC822.SIZE)")
                 size = int(re.search(rb"RFC822\.SIZE (\d+)", sz[0] if isinstance(sz[0], bytes) else sz[0][0]).group(1))
@@ -419,11 +491,21 @@ def poll_inbox(limit=40):
                 if not n:
                     out["skipped"] += 1
                     out["reasons"][reason] = out["reasons"].get(reason, 0) + 1
+                _FAILED_TRIES.pop(uid, None)
             except Exception:
                 db.session.rollback()
                 current_app.logger.exception("A bills e-mail couldn't be read")
                 out["errors"] += 1
-            m.uid("store", uid, "+FLAGS", "(\\Seen)")      # never read the same e-mail again, even after an error
+                # a failed e-mail stays unread so the next check tries it again; after a few tries it is given up on
+                # (and counted) so one broken message can't block the mailbox for ever
+                _FAILED_TRIES[uid] = _FAILED_TRIES.get(uid, 0) + 1
+                if _FAILED_TRIES[uid] < MAX_TRIES:
+                    handled = False
+                else:
+                    _FAILED_TRIES.pop(uid, None)
+                    out["gave_up"] = out.get("gave_up", 0) + 1
+            if handled:
+                m.uid("store", uid, "+FLAGS", "(\\Seen)")
         m.logout()
     except Exception as e:
         db.session.rollback()
@@ -435,7 +517,7 @@ def poll_inbox(limit=40):
     if out["reasons"]:
         parts.append("skipped: " + ", ".join(f"{n} {r}" for r, n in out["reasons"].items()))
     if out["errors"]:
-        parts.append(f"{out['errors']} couldn't be read")
+        parts.append(f"{out['errors']} couldn't be read" + (f" ({out['gave_up']} given up on after {MAX_TRIES} tries)" if out.get("gave_up") else " (will try again)"))
     _set_status(out["errors"] == 0, "; ".join(parts))
     return out
 

@@ -73,3 +73,51 @@ def test_migration_converts_existing_dollars_to_cents(tmp_path):
         # the unique rule from 0018 survived the table rebuild
         idx = {i["name"] for i in sa.inspect(db.engine).get_indexes("rent_invoice")}
         assert "uq_invoice_lease_kind_period" in idx
+
+
+def test_interrupted_money_conversion_is_not_done_twice(tmp_path):
+    """If the conversion stopped after converting a table, running it again must not multiply that money by 100 again."""
+    from estatecore_backend import create_app
+    from tests.conftest import TestConfig
+
+    class C(TestConfig):
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{tmp_path / 'half.db'}"
+    app = create_app(C)
+    mig = os.path.join(os.path.dirname(os.path.dirname(__file__)), "migrations")
+    with app.app_context():
+        from extensions import db
+        upgrade(directory=mig, revision="0018_review_fixes")
+        db.session.execute(sa.text("insert into property (id, name) values (1, 'P')"))
+        db.session.execute(sa.text("insert into \"user\" (id, name, email, role) values (1, 'T', 't@example.com', 'tenant')"))
+        # as if a first attempt had already converted rent_invoice (to cents) and noted it, then stopped
+        db.session.execute(sa.text(
+            "insert into rent_invoice (id, tenant_id, property_id, amount_due, due_date) values (1, 1, 1, 123456, '2026-01-01')"))
+        db.session.execute(sa.text("create table _money_cents_progress (tbl varchar(64) primary key)"))
+        db.session.execute(sa.text("insert into _money_cents_progress (tbl) values ('rent_invoice')"))
+        db.session.execute(sa.text(
+            "insert into payment_record (tenant_id, invoice_id, amount_paid, payment_date) values (1, 1, 12.5, '2026-01-02')"))
+        db.session.commit()
+        upgrade(directory=mig)
+        assert db.session.execute(sa.text("select amount_due from rent_invoice")).scalar() == 123456     # not x100 again
+        assert db.session.execute(sa.text("select amount_paid from payment_record")).scalar() == 1250
+        assert not sa.inspect(db.engine).has_table("_money_cents_progress")
+
+
+def test_money_conversion_stops_if_it_cannot_back_up():
+    import importlib
+    m = importlib.import_module("migrations.versions.0019_money_in_cents") if False else None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("m0019", os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                                                                        "migrations", "versions", "0019_money_in_cents.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+
+    class Bind:
+        class dialect:
+            name = "sqlite"
+
+        class engine:
+            class url:
+                database = "/nowhere/estatecore.db"
+    with pytest.raises(RuntimeError):
+        m._backup(Bind, "x")

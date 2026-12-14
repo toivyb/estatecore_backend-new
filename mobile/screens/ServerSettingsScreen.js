@@ -19,8 +19,10 @@ export default function ServerSettingsScreen({ navigation }) {
   const [editing, setEditing] = useState(null);     // section being edited
   const [resetting, setResetting] = useState(null); // field whose saved value is being removed
 
+  const [bk, setBk] = useState(null);           // backups: last result and files
   const load = useCallback(async () => {
     try { setD(await platformService.get()); } catch (e) { Alert.alert('Could not load', e.message); }
+    try { setBk(await platformService.backups()); } catch { setBk(null); }
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -57,6 +59,7 @@ export default function ServerSettingsScreen({ navigation }) {
         <View style={{ width: 50 }} />
       </View>
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
+        {d.secrets_problem ? <Text style={[s.intro, { color: '#f87171', marginBottom: 10 }]}>⚠️ {d.secrets_problem}</Text> : null}
         <Text style={s.intro}>Anything saved here replaces the server file (.env) right away, no restart needed. Secret keys are stored encrypted and are never shown again, only their last 4 characters. Changing a setting asks for your password.</Text>
 
         {d.sections.map(sec => (
@@ -77,6 +80,15 @@ export default function ServerSettingsScreen({ navigation }) {
                   </View>
                 </View>
               ))}
+              {sec.id === 'backup' && bk ? (
+                <View style={{ marginTop: 10 }}>
+                  <Text style={[s.hint, { color: bk.last_ok === false ? '#f87171' : bk.last_ok ? '#34d399' : '#94a3b8' }]}>
+                    {bk.running ? 'Backing up now…' : bk.last_run ? `Last backup ${new Date(bk.last_run).toLocaleString()}: ${bk.last_detail}` : 'No backup has run yet. Backups run every night at 2:40.'}
+                  </Text>
+                  <Text style={s.hint}>{bk.files.length} backup{bk.files.length === 1 ? '' : 's'} on this computer in {bk.folder}{bk.offsite ? `, copies in ${bk.offsite}` : ' (no off-site copy yet)'}. {bk.encrypted ? 'Encrypted.' : 'Not encrypted: set a backup password so the server file and keys are included.'}</Text>
+                  <Text style={s.hint}>To restore: double-click scripts\windows\restore-latest-backup.bat on the server.</Text>
+                </View>
+              ) : null}
               {sec.id === 'plans' ? (
                 <Text style={[s.hint, { marginTop: 10 }]}>Clients pay you on your own Stripe account (the secret key above). In Stripe → Developers → Webhooks, the platform webhook needs these events: checkout.session.completed, customer.subscription.created, customer.subscription.updated, customer.subscription.deleted, invoice.created, invoice.paid, invoice.payment_failed. To let clients update their card, switch on Stripe → Settings → Billing → Customer portal. Clients you added yourself stay free.</Text>
               ) : null}
@@ -101,6 +113,12 @@ export default function ServerSettingsScreen({ navigation }) {
                 ) : null}
                 {sec.id === 'bills' ? (
                   <TouchableOpacity style={s.btn2} onPress={testBills}><Text style={s.btn2Text}>Test mailbox</Text></TouchableOpacity>
+                ) : null}
+                {sec.id === 'backup' ? (
+                  <TouchableOpacity style={s.btn2} onPress={async () => {
+                    try { const r = await platformService.runBackup(); say('Backup', r.message); setTimeout(load, 20000); }
+                    catch (e) { say('Backup', e.message); }
+                  }}><Text style={s.btn2Text}>Back up now</Text></TouchableOpacity>
                 ) : null}
               </View>
             </View>

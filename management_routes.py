@@ -11,7 +11,7 @@ Invoices    — /invoices      (admin create + list)
 All routes require a valid JWT.  Write operations require an admin role.
 Queries are automatically scoped to the caller's org_id (super_admin sees all).
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import os
 import uuid as _uuid
@@ -25,6 +25,7 @@ from models import (
 )
 from uploads import signed_url, is_internal
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import or_
 from decorators import admin_required, get_current_user, org_scope, ensure_org, acting_org, ADMIN_ROLES
 from money import money_round
 
@@ -435,28 +436,44 @@ def tenant_record_payment(tid):
 
     from payments.stripe_routes import remaining_due, pending_debits, ach_pending_response
     from audit import audit
+    from models import AuditEvent, PaymentRecord
+    import json as _json
     force = data.get("force") is True          # staff confirmed they want to record it although a bank debit is clearing
-    q = org_scope(RentInvoice.query, RentInvoice, user).filter_by(tenant_id=tid, is_paid=False)
-    if data.get("invoice_id"):
-        invoice = q.filter_by(id=data["invoice_id"]).first()
-        if not invoice:
-            return jsonify({"error": "That invoice was not found or is already paid"}), 404
-        pend_total, _ = pending_debits(invoice)
-        if pend_total > 0 and not force:
-            return ach_pending_response(invoice, pend_total)
-        record, total = apply_offline_payment(invoice, amount, method)
-        if pend_total > 0:
-            audit(user, "payment.recorded_during_ach", "rent_invoice", invoice.id, org_id=invoice.org_id, pending=pend_total)
-            db.session.commit()
-        return jsonify({"message": "Payment recorded", "payment_id": record.id, "invoice_id": invoice.id,
-                        "invoice_paid": invoice.is_paid, "total_paid": money_round(total),
-                        "applied": [{"invoice_id": invoice.id, "description": invoice.description or "Rent", "amount": amount}],
-                        "remaining": money_round(max(float(invoice.amount_due) - total, 0))}), 201
+    key = str(data.get("request_key") or "").strip()[:60] or None
+    if key:
+        prev = PaymentRecord.query.filter_by(request_key=key).first()
+        if prev:                               # the same tap arriving twice (slow network, double click): recorded once
+            return jsonify({"message": "Payment already recorded", "duplicate": True, "payment_id": prev.id,
+                            "invoice_id": prev.invoice_id, "applied": [], "still_owed": None}), 200
+    if data.get("again") is not True:
+        since = datetime.utcnow() - timedelta(seconds=90)
+        for ev in AuditEvent.query.filter(AuditEvent.action == "payment.recorded", AuditEvent.entity == "tenant",
+                                          AuditEvent.entity_id == tid, AuditEvent.created_at >= since).all():
+            try:
+                d = _json.loads(ev.detail or "{}")
+            except ValueError:
+                continue
+            if abs(float(d.get("amount") or 0) - amount) < 0.005 and d.get("method") == method:
+                return jsonify({"error": f"${amount:,.2f} ({method}) was recorded for this tenant a moment ago. Record it again?",
+                                "code": "DUPLICATE_PAYMENT"}), 409
 
-    # No bill chosen: pay the open bills oldest first (e.g. deposit, then first month's rent), each up to what is owed.
-    # Plan first, then record: nothing is saved if the payment has to be refused.
-    plan, left, last, held = [], amount, None, 0.0
-    for inv in q.order_by(RentInvoice.due_date.asc(), RentInvoice.id.asc()).all():
+    q = org_scope(RentInvoice.query, RentInvoice, user).filter_by(tenant_id=tid, is_paid=False) \
+        .filter(or_(RentInvoice.kind.is_(None), RentInvoice.kind != "credit"))
+    chosen = None
+    if data.get("invoice_id"):
+        chosen = q.filter_by(id=data["invoice_id"]).first()
+        if not chosen:
+            return jsonify({"error": "That invoice was not found or is already paid"}), 404
+        pend_total, _ = pending_debits(chosen)
+        if pend_total > 0 and not force:
+            return ach_pending_response(chosen, pend_total)
+
+    # Plan first, then record: nothing is saved if the payment has to be refused. The chosen bill (if any) first,
+    # then the other open bills oldest first, each only up to what is still owed; anything left is credit.
+    plan, left, held = [], amount, 0.0
+    order = ([chosen] if chosen else []) + [i for i in q.order_by(RentInvoice.due_date.asc(), RentInvoice.id.asc()).all()
+                                            if not chosen or i.id != chosen.id]
+    for inv in order:
         if left <= 0.004:
             break
         pend_total, _ = pending_debits(inv)       # money already on its way from the bank isn't owed twice
@@ -474,29 +491,36 @@ def tenant_record_payment(tid):
              .order_by(Lease.id.desc()).first())
     if left > 0.004 and not lease and not plan:
         return jsonify({"error": "This tenant has no lease yet. Assign them to a unit first, then record the payment."}), 400
-    applied = []
-    for inv, part in plan:
-        last, _ = apply_offline_payment(inv, part, method)
-        applied.append({"invoice_id": inv.id, "description": inv.description or "Rent", "amount": part})
-    if held > 0 and force:
-        audit(user, "payment.recorded_during_ach", "tenant", tid, org_id=tenant_row.org_id, pending=held)
-        db.session.commit()
-    if left > 0.004:
-        # Nothing (more) is billed, e.g. the lease is still waiting for its signature or the tenant paid ahead.
-        # Take the money anyway on its own line, so it shows in their history and the reports.
-        prop_id = lease.property_id if lease else RentInvoice.query.get(applied[-1]["invoice_id"]).property_id
-        extra = RentInvoice(tenant_id=tid, property_id=prop_id, amount_due=left, due_date=date.today(),
-                            org_id=(lease.org_id if lease else None) or tenant_row.org_id, kind="other",
-                            description="Paid in advance" if applied else "Payment received", lease_id=lease.id if lease else None)
-        db.session.add(extra)
-        db.session.flush()
-        last, _ = apply_offline_payment(extra, left, method)
-        applied.append({"invoice_id": extra.id, "description": extra.description, "amount": left})
+    applied, last, n = [], None, 0
+    try:
+        for inv, part in plan:
+            n += 1
+            last, _ = apply_offline_payment(inv, part, method, commit=False, request_key=(key if n == 1 else f"{key}#{n}") if key else None)
+            applied.append({"invoice_id": inv.id, "description": inv.description or "Rent", "amount": part})
+        if left > 0.004:
+            # Paid ahead (or before anything is billed): kept as the tenant's credit, used up by the next bills.
+            prop_id = lease.property_id if lease else plan[-1][0].property_id
+            extra = RentInvoice(tenant_id=tid, property_id=prop_id, amount_due=left, due_date=date.today(),
+                                org_id=(lease.org_id if lease else None) or tenant_row.org_id, kind="credit",
+                                description="Credit (paid ahead)", lease_id=lease.id if lease else None)
+            db.session.add(extra)
+            db.session.flush()
+            n += 1
+            last, _ = apply_offline_payment(extra, left, method, commit=False,
+                                            request_key=(key if n == 1 else f"{key}#{n}") if key else None)
+            applied.append({"invoice_id": extra.id, "description": extra.description, "amount": left})
+        audit(user, "payment.recorded", "tenant", tid, org_id=tenant_row.org_id, amount=amount, method=method,
+              applied=applied, during_ach=held if (held > 0 and force) else None)
+        db.session.commit()                    # all parts of the payment, or none
+    except Exception:
+        db.session.rollback()
+        raise
     still = money_round(sum(remaining_due(i) for i in q.all()))
     first = RentInvoice.query.get(applied[0]["invoice_id"])
     return jsonify({"message": "Payment recorded", "payment_id": last.id, "invoice_id": applied[0]["invoice_id"],
-                    "invoice_paid": bool(first and first.is_paid),
-                    "applied": applied, "still_owed": still, "remaining": still}), 201
+                    "invoice_paid": bool(first and first.is_paid), "credit": money_round(left) if left > 0.004 else 0,
+                    "applied": applied, "still_owed": still, "remaining": still,
+                    "total_paid": money_round(amount)}), 201
 
 
 @mgmt_bp.route("/tenants/<int:tid>/payments", methods=["GET"])
@@ -832,6 +856,9 @@ def create_invoice():
         org_id      = tenant.org_id or ensure_org(user),
     )
     db.session.add(inv)
+    db.session.flush()
+    from billing import apply_credit
+    apply_credit(inv)                       # money the tenant paid ahead goes to this bill
     db.session.commit()
     return jsonify(_invoice_dict(inv)), 201
 
@@ -843,6 +870,12 @@ def mark_invoice_paid(iid):
     """Admin override to mark an invoice paid (e.g. after bank transfer confirmed)."""
     user = get_current_user()
     inv  = org_scope(RentInvoice.query, RentInvoice, user).filter_by(id=iid).first_or_404()
+    from payments.stripe_routes import ach_pending_response, pending_debits
+    held, _ = pending_debits(inv)
+    if held > 0:
+        return ach_pending_response(inv, held)          # the bank's answer decides, not a manual override
+    from audit import audit
+    audit(user, "invoice.marked_paid_by_hand", "rent_invoice", inv.id, org_id=inv.org_id, amount_due=inv.amount_due)
     inv.is_paid = True
     db.session.commit()
     return jsonify(_invoice_dict(inv))
@@ -897,6 +930,8 @@ def list_pending_payments():
         "method":       p.method,
         "payment_date": p.payment_date.isoformat(),
         "status":       p.status,
+        # bank debits started online settle by themselves (the bank tells Stripe); they can't be confirmed by hand
+        "automatic":    (p.method or "").startswith("stripe"),
     } for p in pays])
 
 
@@ -915,6 +950,11 @@ def confirm_payment(pid):
 
     if pay.status != "pending":
         return jsonify({"error": f"Payment is already '{pay.status}'"}), 400
+    if (pay.method or "").startswith("stripe"):
+        # Only the bank's answer (via Stripe) may settle an online bank debit: a hand-confirmed debit that later
+        # bounces would stay "collected" forever.
+        return jsonify({"error": "This is an online bank payment that is still clearing. It confirms itself when the bank "
+                                 "settles it (or fails by itself if it bounces).", "code": "BANK_DEBIT_SETTLES_ITSELF"}), 409
 
     # Org scope via the invoice. Deny by default: no invoice in the caller's scope (or no org at all) = not found.
     if user.role != "platform_admin":
@@ -928,6 +968,9 @@ def confirm_payment(pid):
         return jsonify({"error": "action must be 'confirm' or 'reject'"}), 400
 
     pay.status = "confirmed" if action == "confirm" else "rejected"
+    from audit import audit
+    audit(user, f"payment.{'confirmed' if action == 'confirm' else 'rejected'}", "payment_record", pay.id,
+          org_id=(RentInvoice.query.get(pay.invoice_id).org_id if pay.invoice_id else None), amount=pay.amount_paid)
 
     if action == "confirm" and pay.invoice_id:
         inv = RentInvoice.query.get(pay.invoice_id)

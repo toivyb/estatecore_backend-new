@@ -109,9 +109,30 @@ class _Resp:
             raise requests.HTTPError(f"{self.status_code} error")
 
 
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """Names resolve to a public address in tests (IP literals resolve to themselves), without real DNS."""
+    import ipaddress
+    from integrations import rest_adapter
+
+    def fake(host, port, **kw):
+        try:
+            ipaddress.ip_address(host)
+            ip = host
+        except ValueError:
+            ip = {"localhost": "127.0.0.1", "metadata.internal": "169.254.169.254"}.get(host, "93.184.216.34")
+        return [(2, 1, 6, "", (ip, port))]
+    monkeypatch.setattr(rest_adapter, "_resolve", fake)
+
+
 @pytest.fixture()
 def fake_rm(monkeypatch):
     calls = []
+
+    def request(self, method, url, **kw):
+        if method == "POST":
+            return post(self, url, **kw)
+        return get(self, url, **kw)
 
     def post(self, url, **kw):
         calls.append(("POST", url, kw.get("json")))
@@ -127,8 +148,7 @@ def fake_rm(monkeypatch):
         return _Resp([])
 
     import requests
-    monkeypatch.setattr(requests.Session, "post", post)
-    monkeypatch.setattr(requests.Session, "get", get)
+    monkeypatch.setattr(requests.Session, "request", request)
     return calls
 
 
@@ -167,9 +187,9 @@ def test_connect_validation_and_failed_sync_is_reported_safely(client, auth, wor
                         json={"provider": "rest", "config": {"base_url": "http://insecure.example.com", "resources": {"x": {}}}})
     assert plain.status_code == 400                                                         # https only
     import requests
-    def boom(self, url, **kw):
+    def boom(self, method, url, **kw):
         raise requests.ConnectionError("password=s3cret-pass could not connect")
-    monkeypatch.setattr(requests.Session, "post", boom)
+    monkeypatch.setattr(requests.Session, "request", boom)
     cid = client.post("/integrations/connect", headers=auth.ownerA, json={"provider": "rentmanager", "config": CFG}).get_json()["id"]
     r = client.post(f"/integrations/{cid}/sync", headers=auth.ownerA)
     assert r.status_code == 502
@@ -266,3 +286,48 @@ def test_field_alternatives_and_bad_subdomain():
         RestAdapter("appfolio_reports", {"database": "evil.com/x?", "client_id": "a", "client_secret": "b"})
     with pytest.raises(ValueError):
         RestAdapter("rentmanager", {"company": "a.b", "username": "u", "password": "p", "location_id": 1})
+
+
+
+def test_connections_cannot_reach_private_or_foreign_hosts(client, auth, world, monkeypatch):
+    from integrations.rest_adapter import RestAdapter, check_url
+    for bad in ("https://localhost/x", "https://127.0.0.1/", "https://10.0.0.5/api", "https://192.168.1.10/",
+                "https://169.254.169.254/latest/meta-data", "https://metadata.internal/", "http://example.com/",
+                "https://user:pw@example.com/", "https://[::1]/"):
+        with pytest.raises(ValueError):
+            check_url(bad)
+    assert check_url("https://example.com/api")
+    # a generic connection can't point at the office network
+    r = client.post("/integrations/connect", headers=auth.ownerA,
+                    json={"provider": "rest", "config": {"base_url": "https://192.168.1.10", "resources": {"tenants": {"path": "/t", "fields": {}}}}})
+    assert r.status_code == 400 and "private" in r.get_json()["error"]     # refused up front (and on every request)
+    # a preset's destination can't be overridden by the connection's settings
+    ad = RestAdapter("rentmanager", {**CFG, "base_url": "https://evil.example.com", "auth": "basic",
+                                     "resources": {"tenants": {"path": "@evil.example.com/x"}}})
+    assert ad.base == "https://acme.api.rentmanager.com" and ad.cfg["auth"] == "rm12"
+    assert ad.cfg["resources"]["tenants"]["path"] == "/Tenants"
+    with pytest.raises(ValueError):
+        RestAdapter("rest", {"base_url": "https://example.com", "resources": {"x": {"path": "@evil.com/", "fields": {}}}})
+    # the Stack token address must be AppFolio's own
+    stack = RestAdapter("appfolio", {"base_url": "https://acme.appfolio.com/api", "client_id": "a", "client_secret": "b",
+                                     "token_url": "https://evil.example.com/token"})
+    with pytest.raises(ValueError):
+        stack._login()
+    with pytest.raises(ValueError):
+        RestAdapter("appfolio", {"base_url": "https://evil.example.com/api", "client_id": "a", "client_secret": "b",
+                                 "token_url": "https://acme.appfolio.com/t"})
+
+
+def test_next_page_on_another_site_is_not_followed(client, auth, world, monkeypatch):
+    import requests
+    from integrations.rest_adapter import RestAdapter
+    seen = []
+
+    def request(self, method, url, **kw):
+        seen.append((url, self.auth))
+        return _Resp({"results": [{"property_id": 1, "property_name": "A"}], "next_page_url": "https://evil.example.com/steal"})
+    monkeypatch.setattr(requests.Session, "request", request)
+    ad = RestAdapter("appfolio_reports", {"database": "acme", "client_id": "cid", "client_secret": "sec"})
+    with pytest.raises(ValueError):
+        ad.fetch_all()
+    assert all("evil" not in u for u, _ in seen)

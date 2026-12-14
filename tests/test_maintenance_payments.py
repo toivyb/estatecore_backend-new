@@ -186,11 +186,12 @@ def test_onboarding_admin_only_and_creates_stripe_managed_account(client, auth, 
     monkeypatch.setattr(stripe.Account, "create", staticmethod(lambda **kw: created.append(kw) or {"id": "acct_new"}))
     monkeypatch.setattr(stripe.AccountLink, "create", staticmethod(lambda **kw: {"url": "https://connect.stripe.test/o"}))
     assert client.post("/payments/connect/onboard", headers=auth.tenantA).status_code == 403
-    r = client.post("/payments/connect/onboard", headers=auth.adminA)
+    assert client.post("/payments/connect/onboard", headers=auth.adminA).status_code == 403     # managers: owner only
+    r = client.post("/payments/connect/onboard", headers=auth.ownerA)
     assert r.status_code == 200 and r.get_json()["onboarding_url"].startswith("https://connect.stripe.test")
     assert M.Organization.query.get(world["A"]["org"]).stripe_account_id == "acct_new"
     assert created[0]["controller"]["losses"]["payments"] == "stripe" and created[0]["controller"]["fees"]["payer"] == "account"
-    client.post("/payments/connect/onboard", headers=auth.adminA)
+    client.post("/payments/connect/onboard", headers=auth.ownerA)
     assert len(created) == 1                                                   # account reused, not duplicated
     monkeypatch.setattr(stripe.Account, "retrieve", staticmethod(lambda a: {"charges_enabled": True, "details_submitted": True}))
     st = client.get("/payments/connect/status", headers=auth.adminA).get_json()

@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { tc } from '../theme';
 import {
   View, Text, StyleSheet, ScrollView, Alert,
-  ActivityIndicator, TouchableOpacity, TextInput, Modal,
+  ActivityIndicator, TouchableOpacity, TextInput, Modal, Platform,
 } from 'react-native';
 import { tenantService } from '../api/services';
 import { confirmAction } from '../utils/confirm';
@@ -37,14 +37,36 @@ export default function TenantDetailScreen({ route, navigation }) {
       .finally(() => setLoading(false));
   }, [initial.id]);
 
-  const recordPayment = async () => {
+  const [payKey, setPayKey] = useState(null);       // one key per payment: a double tap or slow network records it once
+  const ask = (title, msg, yes) => new Promise(res => {
+    if (Platform.OS === 'web') return res(window.confirm(`${title}\n\n${msg}`));
+    Alert.alert(title, msg, [{ text: 'Cancel', style: 'cancel', onPress: () => res(false) }, { text: yes, onPress: () => res(true) }]);
+  });
+  const recordPayment = async (extra = {}) => {
     const amt = parseFloat(amount);
     if (!amt || amt <= 0) return Alert.alert('Invalid amount');
+    const key = payKey || `${tenant.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    if (!payKey) setPayKey(key);
     setRecording(true);
     try {
-      const r = await tenantService.recordPayment(tenant.id, { amount: amt, method });
+      let r;
+      try {
+        r = await tenantService.recordPayment(tenant.id, { amount: amt, method, request_key: key, ...extra });
+      } catch (err) {
+        if (err.code === 'DUPLICATE_PAYMENT' && await ask('Record it again?', err.message, 'Record again')) {
+          setRecording(false);
+          return recordPayment({ ...extra, again: true });
+        }
+        if (err.code === 'ACH_PENDING' && await ask('A bank payment is clearing', `${err.message}\n\nRecord this payment anyway?`, 'Record anyway')) {
+          setRecording(false);
+          return recordPayment({ ...extra, force: true });
+        }
+        throw err;
+      }
+      setPayKey(null);
+      if (r.duplicate) { Alert.alert('Already recorded', 'This payment was already saved.'); setModalVisible(false); return; }
       const lines = (r.applied || []).map(a => `${a.description}: $${Number(a.amount).toLocaleString()}`).join('\n');
-      Alert.alert('✓ Payment recorded', `${lines}${r.still_owed > 0 ? `\n\nStill owed: $${Number(r.still_owed).toLocaleString()}` : '\n\nNothing more is owed.'}`);
+      Alert.alert('✓ Payment recorded', `${lines}${r.credit > 0 ? `\n\n$${Number(r.credit).toLocaleString()} is kept as credit for the next bills.` : ''}${r.still_owed > 0 ? `\n\nStill owed: $${Number(r.still_owed).toLocaleString()}` : '\n\nNothing more is owed.'}`);
       setModalVisible(false);
       setAmount('');
       const [p, b, t] = await Promise.all([tenantService.getPayments(tenant.id), tenantService.getBills(tenant.id).catch(() => []), tenantService.getById(tenant.id)]);
@@ -185,7 +207,7 @@ export default function TenantDetailScreen({ route, navigation }) {
               <TouchableOpacity style={styles.cancelBtn} onPress={() => setModalVisible(false)}>
                 <Text style={styles.cancelText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.confirmBtn} onPress={recordPayment} disabled={recording}>
+              <TouchableOpacity style={styles.confirmBtn} onPress={() => recordPayment()} disabled={recording}>
                 {recording ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.confirmText}>Record</Text>}
               </TouchableOpacity>
             </View>

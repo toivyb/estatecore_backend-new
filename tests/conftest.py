@@ -5,6 +5,8 @@ from datetime import date, datetime, timedelta
 os.environ["FLASK_ENV"] = "development"
 os.environ.setdefault("ML_MODEL_DIR", "/tmp/estatecore_test_models")
 os.environ.setdefault("UPLOAD_FOLDER", "/tmp/estatecore_test_uploads")
+os.environ.setdefault("SECRETS_KEY_FILE", "/tmp/estatecore_test_secrets.key")
+os.environ.setdefault("SCHEDULER_LOCK_FILE", "/tmp/estatecore_test_scheduler.lock")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
@@ -113,3 +115,15 @@ def sign_lease(client, headers, lease_id):
                     headers=headers, content_type="multipart/form-data")
     assert r.status_code == 201, r.get_data(as_text=True)
     return r.get_json()
+
+
+def first_admin(client, email="first@test.com"):
+    """A brand-new account owner who has no organization yet (their first write creates it); returns auth headers."""
+    from extensions import db
+    import models as M
+    if not M.User.query.filter_by(email=email).first():
+        u = M.User(name="First owner", email=email, role="super_admin")
+        u.set_password("Passw0rd!long")
+        db.session.add(u)
+        db.session.commit()
+    return login(client, email)

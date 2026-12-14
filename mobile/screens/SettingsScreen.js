@@ -40,6 +40,7 @@ export default function SettingsScreen({ navigation }) {
     { key: 'smtp_user', label: 'Username' },
     { key: 'smtp_password', label: e.has_password ? 'Password (leave blank to keep saved)' : 'Password', secure: true },
     { key: 'mail_from', label: 'Send from (email address)', keyboard: 'email-address', required: true },
+    { key: 'password', label: 'Your login password (to confirm)', secure: true, required: true },
   ];
   const waFields = (v) => [
     { key: 'provider', label: 'Provider', type: 'custom', render: (val, set) => (
@@ -51,6 +52,7 @@ export default function SettingsScreen({ navigation }) {
       ? [{ key: 'wa_template', label: 'Approved template name (for announcements)', placeholder: 'e.g. tenant_notice' },
          { key: 'wa_template_lang', label: 'Template language code', placeholder: 'en_US' }]
       : [{ key: 'twilio_content_sid', label: 'Approved template Content SID (for announcements)', placeholder: 'HX…' }]),
+    { key: 'password', label: 'Your login password (to confirm)', secure: true, required: true },
   ];
 
   return (

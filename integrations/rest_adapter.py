@@ -9,7 +9,11 @@ reaches into lists. "Test connection" shows the fields that came back and any ma
 and every path and mapping can be overridden in the connection's config. CSV import stays the dependable path
 until a preset has been checked on a real account.
 """
+import ipaddress
+import json
 import re
+import socket
+from urllib.parse import urlsplit
 
 import requests
 
@@ -19,6 +23,7 @@ PRESETS = {
                 "password, location_id. Create a dedicated read-only API user in Rent Manager first.",
         "required": ["company", "username", "password", "location_id"],
         "base_url": "https://{company}.api.rentmanager.com",
+        "hosts": [".api.rentmanager.com"],
         "auth": "rm12",
         "page": {"size_param": "pagesize", "page_param": "pagenumber", "size": 1000},
         "resources": {
@@ -36,6 +41,7 @@ PRESETS = {
                 "client_id, client_secret.",
         "required": ["database", "client_id", "client_secret"],
         "base_url": "https://{database}.appfolio.com/api/v2/reports",
+        "hosts": [".appfolio.com"],
         "auth": "basic_client",
         "method": "POST",
         "page": {"mode": "next_url", "next_key": "next_page_url"},
@@ -55,6 +61,7 @@ PRESETS = {
                 "config: base_url, client_id, client_secret, token_url. Most AppFolio customers should use "
                 "'AppFolio Reports API' instead.",
         "required": ["base_url", "client_id", "client_secret", "token_url"],
+        "hosts": [".appfolio.com"],
         "auth": "oauth_cc",
         "page": {"size_param": "per_page", "page_param": "page", "size": 100},
         "resources": {
@@ -75,6 +82,32 @@ PRESETS = {
 
 TIMEOUT = 30
 MAX_PAGES = 200
+MAX_RESPONSE_BYTES = 25 * 1024 * 1024
+# What a connection's own settings may change in a vendor preset: credentials and the names of fields, never where
+# requests go (host, login method, paths are fixed by the preset).
+PRESET_CONFIG_KEYS = {"company", "database", "username", "password", "location_id", "client_id", "client_secret",
+                      "token_url", "base_url", "token"}
+_resolve = socket.getaddrinfo
+
+
+def check_url(url, hosts=None):
+    """Refuse anything but https to a public internet address (and, for vendor presets, the vendor's own domain).
+    Stops a connection being pointed at this server, the office network or a cloud metadata address."""
+    u = urlsplit(str(url))
+    if u.scheme != "https" or not u.hostname or u.username or u.password:
+        raise ValueError("Addresses must be plain https://host/... links")
+    host = u.hostname.lower().rstrip(".")
+    if hosts and not any(host.endswith(h) or host == h.lstrip(".") for h in hosts):
+        raise ValueError(f"{host} isn't an address of this provider")
+    try:
+        infos = _resolve(host, u.port or 443, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError):
+        raise ValueError(f"Couldn't find {host}")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global or ip.is_multicast:
+            raise ValueError(f"{host} points to a private or local address, which isn't allowed")
+    return url
 
 
 def _path(obj, path):
@@ -103,12 +136,25 @@ def _dig(obj, spec):
 
 def build_config(provider, cfg):
     preset = PRESETS[provider]
-    merged = {**preset, **{k: v for k, v in cfg.items() if v not in (None, "")}}
-    merged["resources"] = {**preset["resources"], **(cfg.get("resources") or {})}
+    if provider != "rest":
+        # A preset's destination is fixed: only credentials and field names come from the connection's settings.
+        own = {k: v for k, v in cfg.items() if k in PRESET_CONFIG_KEYS and v not in (None, "")}
+        if "base_url" in preset:
+            own.pop("base_url", None)
+        res_over = {name: {"fields": (r or {}).get("fields") or {}} for name, r in (cfg.get("resources") or {}).items()
+                    if name in preset["resources"] and isinstance(r, dict)}
+        merged = {**preset, **own}
+    else:
+        merged = {**preset, **{k: v for k, v in cfg.items() if v not in (None, "")}}
+        res_over = cfg.get("resources") or {}
+    merged["resources"] = {**preset["resources"], **res_over}
     for name, res in list(merged["resources"].items()):
         base = preset["resources"].get(name, {})
-        merged["resources"][name] = {**base, **res, "fields": {**base.get("fields", {}), **res.get("fields", {})}}
-    merged["page"] = {**preset["page"], **(cfg.get("page") or {})}
+        merged["resources"][name] = {**base, **res, "fields": {**base.get("fields", {}), **(res.get("fields") or {})}}
+        path = str(merged["resources"][name].get("path") or "")
+        if not path.startswith("/") or "@" in path or "//" in path or "\\" in path:
+            raise ValueError(f"resource {name}: path must start with / and stay on the same site")
+    merged["page"] = {**preset["page"], **((cfg.get("page") or {}) if provider == "rest" else {})}
     for key in ("company", "database"):
         if "{" + key + "}" in merged.get("base_url", ""):
             val = str(cfg.get(key, "")).strip()
@@ -122,23 +168,50 @@ class RestAdapter:
     def __init__(self, provider, cfg):
         self.provider, self.cfg = provider, build_config(provider, cfg)
         self.s = requests.Session()
+        self.s.trust_env = False                     # no proxies or .netrc credentials picked up from the server
         self.base = self.cfg["base_url"].rstrip("/")
         if not self.base.startswith("https://"):
             raise ValueError("base_url must be https://")
+        self.hosts = self.cfg.get("hosts")
+        if self.hosts:
+            host = (urlsplit(self.base).hostname or "").lower()
+            if not any(host.endswith(h) for h in self.hosts):
+                raise ValueError(f"{host} isn't an address of this provider")
+        self.base_host = (urlsplit(self.base).hostname or "").lower()
+        check_url(self.base, self.hosts)
+
+    def _call(self, method, url, **kw):
+        """One request: checked destination, no redirects, size-capped body. Returns (response, parsed JSON or text)."""
+        check_url(url, self.hosts)
+        r = self.s.request(method, url, timeout=TIMEOUT, allow_redirects=False, stream=True, **kw)
+        if 300 <= getattr(r, "status_code", 200) < 400:
+            raise ValueError("The other system answered with a redirect, which isn't followed")
+        r.raise_for_status()
+        if hasattr(r, "iter_content"):
+            buf = bytearray()
+            for chunk in r.iter_content(65536):
+                buf += chunk
+                if len(buf) > MAX_RESPONSE_BYTES:
+                    raise ValueError("The other system sent more data than allowed in one answer")
+            raw = bytes(buf).decode(getattr(r, "encoding", None) or "utf-8", "replace")
+            try:
+                return r, json.loads(raw)
+            except ValueError:
+                return r, raw
+        return r, r.json()
 
     def _login(self):
         c, kind = self.cfg, self.cfg.get("auth")
         if kind == "rm12":
-            r = self.s.post(f"{self.base}/Authentication/AuthorizeUser", timeout=TIMEOUT,
-                            json={"Username": c["username"], "Password": c["password"], "LocationID": c["location_id"]})
-            r.raise_for_status()
-            token = r.json() if isinstance(r.json(), str) else r.text.strip('"')
-            self.s.headers["X-RM12Api-ApiToken"] = token
+            _, body = self._call("POST", f"{self.base}/Authentication/AuthorizeUser",
+                                 json={"Username": c["username"], "Password": c["password"], "LocationID": c["location_id"]})
+            token = body if isinstance(body, str) else str(body)
+            self.s.headers["X-RM12Api-ApiToken"] = token.strip().strip('"')
         elif kind == "oauth_cc":
-            r = self.s.post(c["token_url"], timeout=TIMEOUT, data={"grant_type": "client_credentials",
-                            "client_id": c["client_id"], "client_secret": c["client_secret"]})
-            r.raise_for_status()
-            self.s.headers["Authorization"] = f"Bearer {r.json()['access_token']}"
+            # the client secret only ever goes to an https address on the provider's own domain
+            _, body = self._call("POST", c["token_url"], data={"grant_type": "client_credentials",
+                                                               "client_id": c["client_id"], "client_secret": c["client_secret"]})
+            self.s.headers["Authorization"] = f"Bearer {body['access_token']}"
         elif kind == "bearer":
             self.s.headers["Authorization"] = f"Bearer {c['token']}"
         elif kind == "basic":
@@ -159,23 +232,21 @@ class RestAdapter:
         if page_cfg.get("mode") == "next_url":                 # AppFolio Reports: follow next_page_url
             body_json = res.get("body") or {}
             for _ in range(MAX_PAGES):
-                r = self.s.request(method, url, timeout=TIMEOUT, json=body_json) if method == "POST" else \
-                    self.s.request(method, url, timeout=TIMEOUT, params=res.get("params"))
-                r.raise_for_status()
-                body = r.json()
+                _, body = self._call(method, url, json=body_json) if method == "POST" else \
+                    self._call(method, url, params=res.get("params"))
                 out += self._items(res, body)
                 nxt = body.get(page_cfg.get("next_key", "next_page_url")) if isinstance(body, dict) else None
                 if not nxt:
                     break
-                if not str(nxt).startswith("https://"):
-                    raise ValueError("The next page address isn't https")
+                if (urlsplit(str(nxt)).hostname or "").lower() != self.base_host:
+                    # our login goes with every request: never to a different site than the one we connected to
+                    raise ValueError("The next page is on a different site, so it wasn't fetched")
                 url, body_json = nxt, {}                       # next pages are fetched with no filters
             return out
         for page in range(1, MAX_PAGES + 1):
             params = {**(res.get("params") or {}), page_cfg["size_param"]: page_cfg["size"], page_cfg["page_param"]: page}
-            r = self.s.get(url, timeout=TIMEOUT, params=params)
-            r.raise_for_status()
-            items = self._items(res, r.json())
+            _, body = self._call("GET", url, params=params)
+            items = self._items(res, body)
             out += items
             if len(items) < page_cfg["size"]:
                 break

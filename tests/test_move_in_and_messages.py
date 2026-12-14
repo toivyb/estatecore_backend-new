@@ -101,7 +101,7 @@ def test_payment_beyond_open_bills_is_kept_as_paid_in_advance(client, world, aut
     h = auth.adminA
     tid = world["A"]["tenant"]                     # has one $1000 rent bill open
     r = client.post(f"/tenants/{tid}/payments", headers=h, json={"amount": 1500, "method": "bank_transfer"}).get_json()
-    assert [a["amount"] for a in r["applied"]] == [1000, 500] and r["applied"][1]["description"] == "Paid in advance"
+    assert [a["amount"] for a in r["applied"]] == [1000, 500] and r["applied"][1]["description"] == "Credit (paid ahead)" and r["credit"] == 500
 
 
 class _FakeSMTP:
@@ -172,12 +172,12 @@ def test_clients_use_the_operators_email_and_whatsapp_template(client, world, au
     # the operator saves email + WhatsApp (Meta, with a template) in Settings
     import settings_routes
     monkeypatch.setattr(settings_routes, "check_public_host", lambda h: None)       # no DNS in tests
-    assert client.put("/settings/email", headers=auth.root, json={"smtp_host": "smtp.gmail.com", "smtp_port": 587,
+    assert client.put("/settings/email", headers=auth.root, json={"password": "Passw0rd!long", "smtp_host": "smtp.gmail.com", "smtp_port": 587,
                       "smtp_user": "u", "smtp_password": "p", "mail_from": "office@example.com"}).status_code == 200
-    r = client.put("/settings/whatsapp", headers=auth.root, json={"provider": "meta", "meta_phone_id": "123", "token": "tok",
+    r = client.put("/settings/whatsapp", headers=auth.root, json={"password": "Passw0rd!long", "provider": "meta", "meta_phone_id": "123", "token": "tok",
                    "wa_template": "tenant_notice", "wa_template_lang": "en_US"})
     assert r.status_code == 200 and r.get_json()["whatsapp"]["wa_template"] == "tenant_notice"
-    assert client.put("/settings/whatsapp", headers=auth.root, json={"provider": "meta", "meta_phone_id": "1", "wa_template": "Bad Name!"}).status_code == 400
+    assert client.put("/settings/whatsapp", headers=auth.root, json={"password": "Passw0rd!long", "provider": "meta", "meta_phone_id": "1", "wa_template": "Bad Name!"}).status_code == 400
     t = M.User.query.get(world["A"]["tenant"]); t.phone = "+1 555 010 9999"; db.session.commit()
     monkeypatch.setattr(smtplib, "SMTP", _FakeSMTP)
     _FakeSMTP.sent = []

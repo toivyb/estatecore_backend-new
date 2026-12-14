@@ -18,6 +18,14 @@ export default function SplashScreen({ navigation }) {
         if (token) { if (alive) navigation.replace('ResetPassword', { token }); return; }
       }
       let params;
+      // The confirmation link from the sign-up email: https://…/verify-email?token=…
+      if (/\/verify-email\/?$/.test(START.path)) {
+        const token = new URLSearchParams(START.search).get('token');
+        START.path = '';
+        let msg;
+        try { msg = (await authService.verifyEmail(token || '')).message; } catch (e) { msg = e.message; }
+        if (typeof window !== 'undefined' && window.alert) window.alert(msg);
+      }
       // A link to the sign-up page (e.g. from the website): https://…/signup
       if (/\/signup\/?$/.test(START.path)) {
         START.path = '';

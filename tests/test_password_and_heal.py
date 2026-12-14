@@ -20,7 +20,8 @@ def test_every_role_can_change_password(app, client, world, email):
     assert client.post("/auth/login", json={"email": email, "password": NEW}).status_code == 200
 
 
-def test_orgless_super_admin_is_promoted_and_sees_everything(app, client, world):
+def test_only_listed_orgless_logins_are_promoted(app, client, world):
+    """Nobody becomes platform admin just for having no organisation; a client's login is never promoted."""
     from extensions import db
     import models as M
     from bootstrap_roles import heal_platform_admins
@@ -29,15 +30,17 @@ def test_orgless_super_admin_is_promoted_and_sees_everything(app, client, world)
     other = M.User(name="Env", email="env@test.com", role="super_admin", org_id=world["A"]["org"])
     other.set_password("Passw0rd!long")
     db.session.add_all([u, other]); db.session.commit()
+    heal_platform_admins()
+    assert M.User.query.filter_by(email="old@test.com").first().role == "super_admin"          # not listed: unchanged
     old_h = login(client, "old@test.com")
-    import os; os.environ["PLATFORM_ADMIN_EMAILS"] = "ENV@test.com"
+    import os; os.environ["PLATFORM_ADMIN_EMAILS"] = "OLD@test.com,env@test.com"
     try:
         heal_platform_admins()
     finally:
         os.environ.pop("PLATFORM_ADMIN_EMAILS")
     assert M.User.query.filter_by(email="old@test.com").first().role == "platform_admin"
-    assert M.User.query.filter_by(email="env@test.com").first().role == "platform_admin"
-    assert M.User.query.filter_by(email="ownerA@test.com").first().role == "super_admin"      # real owners untouched
-    assert client.get("/properties", headers=old_h).status_code == 401                         # stale token rejected
+    assert M.User.query.filter_by(email="env@test.com").first().role == "super_admin"           # a client's login: never
+    assert M.User.query.filter_by(email="ownerA@test.com").first().role == "super_admin"
+    assert client.get("/properties", headers=old_h).status_code == 401                          # stale token rejected
     h = login(client, "old@test.com")
-    assert len(client.get("/properties", headers=h).get_json()) == 2                           # both orgs
+    assert len(client.get("/properties", headers=h).get_json()) == 2                            # both orgs

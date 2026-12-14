@@ -48,7 +48,9 @@ class ApiClient {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || err.msg || err.error || `HTTP ${res.status}`);
+      const e = new Error(err.message || err.msg || err.error || `HTTP ${res.status}`);
+      e.status = res.status; e.code = err.code; e.data = err;      // e.g. code 'DUPLICATE_PAYMENT' → ask, then retry
+      throw e;
     }
 
     return res.json();

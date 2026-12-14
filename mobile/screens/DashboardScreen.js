@@ -8,6 +8,7 @@ import { dashboardService, clientService, planService } from '../api/services';
 import { authService } from '../api/AuthService';
 import ThemeToggle from '../components/ThemeToggle';
 import FormModal from '../components/FormModal';
+import { Chips } from '../components/Pickers';
 import BuildingList from '../components/BuildingList';
 import { tc } from '../theme';
 
@@ -40,7 +41,7 @@ export default function DashboardScreen({ navigation }) {
       setMetrics(data);
       setPaused('');
     } catch (err) {
-      if (/paused because the EstateCore plan/.test(err.message || '')) setPaused(err.message);
+      if (/paused because the EstateCore plan|Confirm your email first/.test(err.message || '')) setPaused(err.message);
       else if (err.message !== 'SESSION_EXPIRED') {
         Alert.alert('Could not load dashboard', err.message);
       }
@@ -82,6 +83,16 @@ export default function DashboardScreen({ navigation }) {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#4f8ef7" />}
         >
           {paused ? <Text style={styles.pausedText}>{paused}</Text> : null}
+          {plan && plan.email_verified === false ? (
+            <TouchableOpacity style={[styles.planBanner, { borderColor: '#f59e0b' }]} activeOpacity={0.85}
+              onPress={async () => {
+                try { const r = await planService.resendVerification(); Alert.alert('Email sent', r.message); }
+                catch (e) { Alert.alert('Could not send', e.message); }
+              }}>
+              <Text style={styles.planBannerText}>Confirm your email to start: check your inbox for our link · Send it again</Text>
+              <Text style={styles.planBannerArrow}>›</Text>
+            </TouchableOpacity>
+          ) : null}
           {plan && !plan.exempt && (plan.status !== 'active') ? (
             <TouchableOpacity style={[styles.planBanner, { borderColor: plan.status === 'trialing' ? '#a78bfa' : '#f87171' }]}
               onPress={() => navigation.navigate('Plan')} activeOpacity={0.85}>
@@ -241,10 +252,13 @@ function ClientsBlock({ navigation, reloadKey }) {
           { key: 'owner_name', label: 'Owner name', placeholder: 'optional' },
           { key: 'owner_email', label: 'Owner login email', keyboard: 'email-address', placeholder: 'optional, lets them log in' },
           { key: 'owner_password', label: 'Owner temporary password (12+ characters)', secure: true, placeholder: 'needed if you add an email' },
+          { key: 'plan', label: 'Plan (starts with the free trial)', type: 'custom', render: (val, set) => (
+            <Chips options={[['essentials', 'Essentials'], ['access', 'Access'], ['complete', 'Complete'], ['free', 'Free (no plan)']].map(([key, label]) => ({ key, label }))}
+              value={val || 'essentials'} onChange={set} />) },
         ]}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
-          const c = await clientService.create({ name: v.name, owner_name: v.owner_name || '', owner_email: v.owner_email || '', owner_password: v.owner_password || '' });
+          const c = await clientService.create({ name: v.name, owner_name: v.owner_name || '', owner_email: v.owner_email || '', owner_password: v.owner_password || '', plan: v.plan || 'essentials' });
           await load();
           navigation.navigate('ClientDetail', { id: c.id, name: c.name });
         }} />

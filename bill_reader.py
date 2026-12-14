@@ -36,14 +36,20 @@ def tesseract_cmd():
     return None
 
 
+MAX_PIXELS = 30_000_000                          # a page photo is ~12 MP; anything far bigger is refused, not decoded
+MAX_PDF_PAGE_INCHES = 40                         # a real bill page is letter/legal size
+
+
 def _ocr_image(img):
     """Text from a PIL image with Tesseract, or None when Tesseract isn't installed."""
     cmd = tesseract_cmd()
     if not cmd:
         return None
     from PIL import Image, ImageOps
+    if img.width * img.height > MAX_PIXELS:
+        return ""
     img = ImageOps.exif_transpose(img).convert("L")
-    if img.width < 1600:                         # phone photos of a page read better a bit larger
+    if img.width < 1600 and img.height < 6000:   # phone photos of a page read better a bit larger
         scale = 1600 / img.width
         img = img.resize((int(img.width * scale), int(img.height * scale)), Image.LANCZOS)
     with tempfile.TemporaryDirectory() as d:
@@ -68,6 +74,8 @@ def extract_text(data, ext):
             pdf = pdfium.PdfDocument(data)
         except Exception:
             return "", "That PDF couldn't be opened (it may be damaged or password protected)."
+        if len(pdf) > 50:
+            return "", "That PDF has too many pages for a bill. Send just the bill."
         pages = [pdf[i] for i in range(min(len(pdf), MAX_PAGES))]
         text = "\n".join(p.get_textpage().get_text_range() for p in pages)
         if len(re.findall(r"[A-Za-z0-9]", text)) >= 60:
@@ -76,13 +84,20 @@ def extract_text(data, ext):
             return text, "This PDF is a scan and text recognition isn't installed on the server, so please type the details in."
         parts = []
         for p in pages:
-            parts.append(_ocr_image(p.render(scale=300 / 72).to_pil()) or "")
+            w, h = p.get_size()                                      # points (1/72 inch)
+            if w <= 0 or h <= 0 or max(w, h) > MAX_PDF_PAGE_INCHES * 72:
+                parts.append("")                                     # not a bill-sized page: not rendered
+                continue
+            scale = min(300 / 72, (MAX_PIXELS / (w * h)) ** 0.5)
+            parts.append(_ocr_image(p.render(scale=scale).to_pil()) or "")
         return "\n".join(parts), None
     # a photo or image
     from io import BytesIO
     from PIL import Image
     try:
         img = Image.open(BytesIO(data))
+        if img.width * img.height > MAX_PIXELS:                    # checked from the header, before decoding
+            return "", "That picture is too large to read. Send a normal photo or a PDF."
         img.load()
     except Exception:
         return "", "That picture couldn't be opened."

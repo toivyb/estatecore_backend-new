@@ -172,6 +172,17 @@ class AuthService {
     return data;
   }
 
+  // The link in the sign-up email (public)
+  async verifyEmail(token) {
+    this.assertConfigured();
+    const res = await fetch(`${BASE_URL}/signup/verify`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Project-ID': PROJECT_ID }, body: JSON.stringify({ token }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Couldn't confirm (HTTP ${res.status})`);
+    return data;
+  }
+
   async signup(body) {
     this.assertConfigured();
     const res = await fetch(`${BASE_URL}/signup`, {

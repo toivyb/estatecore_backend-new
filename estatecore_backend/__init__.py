@@ -52,7 +52,21 @@ def create_app(config_class=Config):
                            or (payload.get("role") is not None and payload["role"] != user.role)):
             return False
         if scoped:
-            return request.path == payload.get("path")
+            if request.path != payload.get("path"):
+                return False
+            if not request.path.endswith("/pdf"):
+                # a download link works once: the address ends up in browser history and proxy logs, so it is
+                # used up the moment it is opened (the PDF viewer re-fetches its file, so PDFs keep the 2 minutes)
+                from datetime import datetime
+                from models import RevokedToken
+                try:
+                    db.session.add(RevokedToken(jti=payload["jti"], token_type="download",
+                                                expires_at=datetime.utcfromtimestamp(payload.get("exp") or 0)))
+                    db.session.commit()
+                except Exception:
+                    db.session.rollback()
+                    return False
+            return True
         return "dl" not in request.args or request.method == "POST"   # ?dl= must carry a scoped token
 
     @jwt.token_verification_failed_loader
@@ -147,6 +161,14 @@ def create_app(config_class=Config):
         with app.app_context():
             from bootstrap_roles import heal_platform_admins
             heal_platform_admins()
+            try:                         # saved secrets onto the current encryption key (instance/secrets.key)
+                from integrations.crypto import rotate_all
+                moved = rotate_all()
+                if moved:
+                    app.logger.info("Re-encrypted %s saved secret(s) with the current key", moved)
+            except Exception as e:       # tables may not exist yet before the first migration
+                db.session.rollback()
+                app.logger.info("Secret re-encryption skipped: %s", e)
 
     return app
 
@@ -285,52 +307,57 @@ def _register_blueprints(app):
     from scheduler_leader import is_scheduler_leader
     leader = is_scheduler_leader()
 
-    # Schedule late-fee engine daily at 1am
+    # Background jobs. Missed runs (PC asleep or off at the time) run as soon as it's back, once (misfire grace
+    # unlimited + coalesce), and daily jobs also catch up a few minutes after start if today's run was missed.
     try:
         if not leader:
             raise RuntimeError("not the scheduler leader")
         if app.config.get("TESTING"):
             raise RuntimeError("testing")
+        from scheduler_leader import claim_once, guarded, ran_today
+        if not claim_once():
+            raise RuntimeError("already running in this process")
         from apscheduler.schedulers.background import BackgroundScheduler
-        from late_fees import apply_late_fees
-        scheduler = BackgroundScheduler()
-        scheduler.add_job(
-            func=lambda: apply_late_fees(app),
-            trigger="cron",
-            hour=1, minute=0,
-            id="late_fees_daily",
-            replace_existing=True,
-        )
-        from billing import run_scheduled as _invoice_job
-        scheduler.add_job(func=lambda: _invoice_job(app), trigger="cron", hour=0, minute=30,
-                          id="monthly_invoices_daily", replace_existing=True)   # idempotent; runs before late fees
         from datetime import datetime as _dt, timedelta as _td
-        scheduler.add_job(func=lambda: _invoice_job(app), trigger="date", run_date=_dt.now() + _td(minutes=2),
-                          id="monthly_invoices_catchup", replace_existing=True)  # the PC may have been off at 00:30
-        def _autopay_job():
-            with app.app_context():
-                try:
-                    import platform_config
-                    platform_config.apply_stripe()        # the key may have been changed in the app
-                    from autopay_routes import run_autopay
-                    app.logger.info("Autopay run: %s", run_autopay())
-                except Exception:
-                    db.session.rollback()
-                    app.logger.exception("Autopay run failed")
-        scheduler.add_job(func=_autopay_job, trigger="cron", hour=9, minute=0, id="autopay_daily", replace_existing=True)
+        from late_fees import apply_late_fees
+        from billing import run_scheduled as _invoice_job
         import bills as _bills
-        scheduler.add_job(func=lambda: _bills.run_inbox_job(app), trigger="interval", minutes=5, id="bills_inbox",
-                          replace_existing=True, max_instances=1, coalesce=True)
-        scheduler.add_job(func=lambda: _bills.run_reminder_job(app), trigger="cron", hour=8, minute=10, id="bill_reminders",
-                          replace_existing=True)
         import plans as _plans
-        scheduler.add_job(func=lambda: _plans.run_daily(app), trigger="cron", hour=7, minute=20, id="plans_daily",
-                          replace_existing=True)
+
+        def _autopay_job():
+            try:
+                import platform_config
+                platform_config.apply_stripe()        # the key may have been changed in the app
+                from autopay_routes import run_autopay
+                app.logger.info("Autopay run: %s", run_autopay())
+            except Exception:
+                db.session.rollback()
+                app.logger.exception("Autopay run failed")
+
+        import backup as _backup
+        daily = [  # name, hour, minute, job
+            ("monthly_invoices", 0, 30, lambda: _invoice_job(app)),     # idempotent; runs before late fees
+            ("backup", 2, 40, lambda: _backup.run_job(app)),
+            ("late_fees", 1, 0, lambda: apply_late_fees(app)),
+            ("plans", 7, 20, lambda: _plans.run_daily(app)),
+            ("bill_reminders", 8, 10, lambda: _bills.run_reminder_job(app)),
+            ("autopay", 9, 0, _autopay_job),
+        ]
+        scheduler = BackgroundScheduler(job_defaults={"misfire_grace_time": None, "coalesce": True, "max_instances": 1})
+        now = _dt.now()
+        for i, (name, hour, minute, job) in enumerate(daily):
+            scheduler.add_job(func=guarded(app, name, job, daily=True), trigger="cron", hour=hour, minute=minute,
+                              id=f"{name}_daily", replace_existing=True)
+            if (now.hour, now.minute) >= (hour, minute) and not ran_today(app, name):
+                scheduler.add_job(func=guarded(app, name, job, daily=True), trigger="date",
+                                  run_date=now + _td(minutes=2 + i), id=f"{name}_catchup", replace_existing=True)
+        scheduler.add_job(func=guarded(app, "bills_inbox", lambda: _bills.run_inbox_job(app)), trigger="interval",
+                          minutes=5, id="bills_inbox", replace_existing=True)
         if not scheduler.running:
             scheduler.start()
-        app.logger.info("Late-fee scheduler started ✅")
+        app.logger.info("Background jobs started ✅")
     except Exception as e:
-        app.logger.info(f"Late-fee scheduler not started in this process: {e}")
+        app.logger.info(f"Background jobs not started in this process: {e}")
 
     # AI scheduler
     if leader and os.environ.get("FLASK_ENV") != "development":

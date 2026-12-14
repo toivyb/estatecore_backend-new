@@ -25,6 +25,20 @@ from models import IntegrationConnection, Organization, SyncRun
 
 integrations_bp = Blueprint("integrations", __name__, url_prefix="/integrations")
 MAX_CSV_BYTES = 5 * 1024 * 1024
+# Where a file came from. A fixed list, so the same system is always the same source (a typo would otherwise
+# create a second copy of every building and tenant).
+SOURCES = ("csv", "appfolio", "rentmanager", "buildium", "yardi", "propertyware", "rentvine", "rentec", "doorloop", "other")
+
+
+def _source():
+    src = (request.form.get("source") or "csv").strip().lower()
+    src = {"appfolio_reports": "appfolio", "rent manager": "rentmanager", "rent_manager": "rentmanager"}.get(src, src)
+    return src if src in SOURCES else None
+
+
+def _audit(action, org, **detail):
+    from audit import audit
+    audit(get_current_user(), action, "organization", org.id, org_id=org.id, **detail)
 
 
 def _admin_org():
@@ -83,7 +97,9 @@ def import_rent_roll():
     data, err = _csv_bytes()
     if err:
         return err
-    provider = (request.form.get("source") or "csv").lower()[:30]
+    provider = _source()
+    if not provider:
+        return jsonify({"error": f"source must be one of {', '.join(SOURCES)}"}), 400
     dry = request.form.get("dry_run", "").lower() in ("1", "true", "yes")
     try:
         records, report = csv_import.parse_rent_roll(data)
@@ -91,6 +107,7 @@ def import_rent_roll():
         return jsonify({"error": str(e)}), 400
     result = core.apply_records(org.id, provider, records, dry_run=dry)
     if not dry:
+        _audit("import.rent_roll", org, source=provider, entities=result["entities"])
         _record_run(org, provider, "csv", True, result)
     return jsonify({"dry_run": dry, "mapping": report, **result})
 
@@ -106,7 +123,9 @@ def import_entity(entity):
     data, err = _csv_bytes()
     if err:
         return err
-    provider = (request.form.get("source") or "csv").lower()[:30]
+    provider = _source()
+    if not provider:
+        return jsonify({"error": f"source must be one of {', '.join(SOURCES)}"}), 400
     dry = request.form.get("dry_run", "").lower() in ("1", "true", "yes")
     try:
         explicit = json.loads(request.form.get("column_map") or "null")
@@ -116,6 +135,7 @@ def import_entity(entity):
     records = csv_import.derive_ids(entity, records)
     result = core.apply_records(org.id, provider, {entity: records}, dry_run=dry)
     if not dry:
+        _audit(f"import.{entity}", org, source=provider, entities=result["entities"])
         _record_run(org, provider, "csv", True, result)
     return jsonify({"dry_run": dry, "mapping": report, **result})
 
@@ -153,6 +173,8 @@ def connect():
     conn = IntegrationConnection(org_id=org.id, provider=provider, label=(data.get("label") or provider)[:120],
                                  config_encrypted=encrypt_config(cfg), sync_minutes=max(int(data.get("sync_minutes") or 60), 15))
     db.session.add(conn)
+    db.session.flush()
+    _audit("import.connection_added", org, provider=provider, connection=conn.id)
     db.session.commit()
     return jsonify(_conn_dict(conn)), 201
 
@@ -177,7 +199,9 @@ def delete_connection(cid):
     org, err = _admin_org()
     if err:
         return err
-    db.session.delete(_own(cid, org))     # mirrored data stays; only the live link is removed
+    conn = _own(cid, org)
+    _audit("import.connection_removed", org, provider=conn.provider, connection=conn.id)
+    db.session.delete(conn)     # mirrored data stays; only the live link is removed
     db.session.commit()
     return jsonify({"msg": "Connection removed. Data already mirrored was kept."})
 
@@ -195,7 +219,7 @@ def test_connection(cid):
     except Exception as e:      # noqa: BLE001
         return jsonify({"ok": False, "error": _safe_err(e)}), 200
     # what a dry run would do, so nothing is written until it looks right
-    preview = core.apply_records(org.id, conn.provider, records, dry_run=True)
+    preview = core.apply_records(org.id, conn.provider, records, dry_run=True, full=True)
     return jsonify({"ok": True, "counts": {k: len(v) for k, v in records.items()}, "sample": {k: v[:2] for k, v in records.items()},
                     "check": getattr(ad, "seen", {}), "would_do": preview})
 
@@ -209,7 +233,9 @@ def sync_connection(conn):
     org = Organization.query.get(conn.org_id)
     try:
         records = RestAdapter(conn.provider, decrypt_config(conn.config_encrypted)).fetch_all()
-        result = core.apply_records(conn.org_id, conn.provider, records)
+        result = core.apply_records(conn.org_id, conn.provider, records, full=True)
+        from audit import audit
+        audit(None, "import.synced", "integration_connection", conn.id, org_id=conn.org_id, entities=result["entities"])
         conn.last_status, conn.last_error = "ok", None
         _record_run(org, conn.provider, "api", True, result, conn)
     except Exception as e:      # noqa: BLE001

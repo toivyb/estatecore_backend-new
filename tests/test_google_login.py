@@ -19,9 +19,9 @@ def google(monkeypatch):
             return type("K", (), {"key": key.public_key()})()
     monkeypatch.setattr(auth, "_google_keys", Keys())
 
-    def token(email, verified=True, aud=CID, iss="https://accounts.google.com", signer=key):
+    def token(email, verified=True, aud=CID, iss="https://accounts.google.com", signer=key, sub="1001"):
         now = int(time.time())
-        return jwt.encode({"iss": iss, "aud": aud, "sub": "1001", "email": email, "email_verified": verified,
+        return jwt.encode({"iss": iss, "aud": aud, "sub": sub, "email": email, "email_verified": verified,
                            "iat": now, "exp": now + 600}, signer, algorithm="RS256")
     return token
 
@@ -46,8 +46,27 @@ def test_google_login_for_existing_users_only(client, world, auth, google):
     body = r.get_json()
     assert body["user"]["email"] == "tenantA@test.com" and body["user"]["role"] == "tenant"
     assert client.get("/portal/me", headers={"Authorization": f"Bearer {body['access_token']}"}).status_code == 200
-    r = client.post("/auth/google", json={"credential": google("stranger@gmail.com")})
-    assert r.status_code == 403 and r.get_json()["code"] == "NO_ACCOUNT"
+    r = client.post("/auth/google", json={"credential": google("stranger@gmail.com", sub="2002")})
+    assert r.status_code == 403 and r.get_json()["code"] == "GOOGLE_NOT_LINKED"
+
+
+def test_google_is_tied_to_the_google_account_not_the_email(client, world, auth, google):
+    import models as M
+    _on(client, auth)
+    assert client.post("/auth/google", json={"credential": google("tenantA@test.com", sub="g-111")}).status_code == 200
+    assert M.User.query.filter_by(email="tenantA@test.com").one().google_sub == "g-111"
+    # the same email on a different Google account (reassigned, or a typo someone else owns) gets nothing
+    r = client.post("/auth/google", json={"credential": google("tenantA@test.com", sub="g-999")})
+    assert r.status_code == 403
+    # staff (here the platform admin) can't be opened by email at all: they link Google while signed in
+    r = client.post("/auth/google", json={"credential": google("root@test.com", sub="g-root")})
+    assert r.status_code == 403 and r.get_json()["code"] == "GOOGLE_NOT_LINKED"
+    assert client.post("/auth/google/link", headers=auth.root, json={"credential": google("root@test.com", sub="g-root")}).status_code == 403
+    r = client.post("/auth/google/link", headers=auth.root, json={"credential": google("root@test.com", sub="g-root"), "password": PW})
+    assert r.status_code == 200
+    assert client.post("/auth/google", json={"credential": google("whatever@gmail.com", sub="g-root")}).status_code == 200
+    # a Google account can belong to one login only
+    assert client.post("/auth/google/link", headers=auth.ownerA, json={"credential": google("x@y.com", sub="g-root"), "password": PW}).status_code == 409
 
 
 def test_google_tokens_are_really_checked(client, world, auth, google):

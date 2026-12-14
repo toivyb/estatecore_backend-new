@@ -70,8 +70,14 @@ def test_web_address_gate_key_and_platform_admins(client, world, auth):
     import platform_config
     assert platform_config.get_float("LPR_MIN_CONFIDENCE") == 80
     # extra platform admin logins take effect right away
-    assert _put(client, auth.root, {"PLATFORM_ADMIN_EMAILS": "ownerB@test.com"}).status_code == 200
-    assert M.User.query.filter_by(email="ownerB@test.com").one().role == "platform_admin"
+    from extensions import db
+    newop = M.User(name="New operator", email="newop@test.com", role="super_admin")      # no client of their own
+    newop.set_password("Passw0rd!long")
+    db.session.add(newop)
+    db.session.commit()
+    assert _put(client, auth.root, {"PLATFORM_ADMIN_EMAILS": "newop@test.com,ownerB@test.com"}).status_code == 200
+    assert M.User.query.filter_by(email="newop@test.com").one().role == "platform_admin"
+    assert M.User.query.filter_by(email="ownerB@test.com").one().role == "super_admin"    # a client's owner is never promoted
     assert _put(client, auth.root, {"PLATFORM_ADMIN_EMAILS": "not-an-email"}).status_code == 400
 
 

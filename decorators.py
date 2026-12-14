@@ -110,8 +110,12 @@ def require_property_access(user, property_id):
         abort(404)
 
 
-def ensure_org(user):
+def ensure_org(user, personal=False):
     """Return the caller's org_id, creating a personal organization on first write.
+
+    The platform operator is the exception: once there are clients they must pick one (client_id), so a forgotten
+    client_id can't quietly create a stray organization. `personal=True` is for the operator's own settings
+    (their e-mail / WhatsApp, used by clients that have none), which do live in an organization of their own.
 
     The first admin is created without an organization; anything they create must belong to
     one, otherwise it would be invisible to everyone else. Only staff roles get one.
@@ -119,6 +123,13 @@ def ensure_org(user):
     from extensions import db
     from models import Organization
     if user.org_id is None:
+        from flask import abort, jsonify, make_response
+        if user.role == "platform_admin" and not personal and Organization.query.count() > 0:
+            # once there are clients, the operator works inside one of them: a forgotten client_id must not quietly
+            # create a stray organization of their own (only on a brand-new install does the first operator get one)
+            abort(make_response(jsonify({"error": "Pick the client this is for", "code": "CLIENT_REQUIRED"}), 400))
+        if user.role not in ADMIN_ROLES:
+            abort(make_response(jsonify({"error": "Your login isn't part of an organization", "code": "NO_ORG"}), 403))
         org = Organization(name=f"{(user.name or user.email or 'My')} organization"[:120])
         db.session.add(org)
         db.session.flush()

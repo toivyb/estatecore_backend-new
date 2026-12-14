@@ -274,6 +274,8 @@ export const platformService = {
   save:       (d) => apiClient.put('/platform/settings', d),     // { values: {KEY: value}, clear: [KEY], password }
   testStripe: ()  => apiClient.post('/platform/settings/test-stripe', {}),
   testBillsInbox: () => apiClient.post('/platform/settings/test-bills-inbox', {}),
+  backups:    ()  => apiClient.get('/platform/backups'),
+  runBackup:  ()  => apiClient.post('/platform/backups/run', {}),
 };
 
 // ══════════════════════════════════════════════
@@ -285,6 +287,7 @@ export const planService = {
   portal:   ()  => apiClient.post('/billing/portal', {}),       // { url } to update the card / see invoices
   payNow:   ()  => apiClient.post('/billing/pay-now', {}),      // { url } to pay what's overdue
   change:   (d) => apiClient.post('/billing/plan', d),          // { plan, cycle }
+  resendVerification: () => apiClient.post('/signup/resend-verification', {}),
 };
 
 // ══════════════════════════════════════════════
@@ -332,6 +335,9 @@ export const clientService = {
 
 export const authApi = {
   changePassword: (current_password, new_password) => apiClient.post('/auth/change-password', { current_password, new_password }),
+  me:           ()                      => apiClient.get('/auth/me'),
+  googleLink:   (credential, password)  => apiClient.post('/auth/google/link', { credential, password }),
+  googleUnlink: ()                      => apiClient.post('/auth/google/unlink', {}),
 };
 
 export const auditService = { list: (action) => apiClient.get(`/audit${action ? `?action=${action}` : ''}`) };

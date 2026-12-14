@@ -59,16 +59,22 @@ def generate_monthly_invoices(month=None, org_id=None, tenant_id=None):
         if exists:
             out["skipped_existing"] += 1
             continue
+        if month < today.replace(day=1) and lease.created_at and lease.created_at.date() > last:
+            out["skipped_other"] += 1             # a lease added later is never back-billed for earlier months
+            continue
         # Billed after the due date (e.g. the server was off): give the tenant a few days instead of a bill
-        # that is late, and fined, the moment it appears.
-        bill_due = due if today <= due or month != today.replace(day=1) else min(today + timedelta(days=LATE_BILL_DAYS), last)
+        # that is late, and fined, the moment it appears. Not capped at month end: a bill made on the 30th is
+        # still due 5 days later, not the next morning.
+        bill_due = due if today <= due else today + timedelta(days=LATE_BILL_DAYS)
         try:
             with db.session.begin_nested():       # the database refuses a second bill for this lease + month
-                db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id,
-                                           amount_due=float(lease.monthly_rent), due_date=bill_due, is_paid=False,
-                                           org_id=lease.org_id, kind="rent", lease_id=lease.id, period=f"{month:%Y-%m}",
-                                           description=f"Rent {month:%B %Y}"))
+                inv = RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id,
+                                  amount_due=float(lease.monthly_rent), due_date=bill_due, is_paid=False,
+                                  org_id=lease.org_id, kind="rent", lease_id=lease.id, period=f"{month:%Y-%m}",
+                                  description=f"Rent {month:%B %Y}")
+                db.session.add(inv)
                 db.session.flush()
+                apply_credit(inv)
         except IntegrityError:                     # another run billed it at the same moment
             out["skipped_existing"] += 1
             continue
@@ -103,10 +109,12 @@ def add_move_in_charges(lease):
             continue
         try:
             with db.session.begin_nested():
-                db.session.add(RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id, amount_due=amount,
-                                           due_date=today, is_paid=False, org_id=lease.org_id, kind=kind, period="move-in",
-                                           description=label, lease_id=lease.id))
+                inv = RentInvoice(tenant_id=lease.tenant_id, property_id=lease.property_id, amount_due=amount,
+                                  due_date=today, is_paid=False, org_id=lease.org_id, kind=kind, period="move-in",
+                                  description=label, lease_id=lease.id)
+                db.session.add(inv)
                 db.session.flush()
+                apply_credit(inv)
         except IntegrityError:
             continue
         made.append(f"{label} ${amount:,.2f}")
@@ -152,10 +160,67 @@ def move_in_due_now(lease):
         inv.due_date = today
 
 
+def apply_credit(invoice):
+    """Use the tenant's credit (money paid ahead) on a new bill. The credit line shrinks by what moves and the bill
+    gets a matching 'credit' payment, so totals collected don't change. Returns the amount used."""
+    from payments.stripe_routes import refresh_paid, remaining_due
+    if (invoice.kind or "") == "credit" or not invoice.tenant_id:
+        return 0.0
+    used = 0.0
+    need = remaining_due(invoice)
+    for c in RentInvoice.query.filter(RentInvoice.tenant_id == invoice.tenant_id, RentInvoice.kind == "credit",
+                                      RentInvoice.amount_due > 0, RentInvoice.org_id == invoice.org_id) \
+            .order_by(RentInvoice.id).all():
+        if need <= 0.004:
+            break
+        take = money_round(min(float(c.amount_due), need))
+        if take <= 0:
+            continue
+        c.amount_due = money_round(float(c.amount_due) - take)
+        db.session.add(PaymentRecord(tenant_id=c.tenant_id, invoice_id=c.id, amount_paid=-take, method="credit", status="confirmed"))
+        db.session.add(PaymentRecord(tenant_id=c.tenant_id, invoice_id=invoice.id, amount_paid=take, method="credit", status="confirmed"))
+        need = money_round(need - take)
+        used = money_round(used + take)
+    if used:
+        db.session.flush()
+        refresh_paid(invoice)
+    return used
+
+
+def _months_to_bill(today):
+    """This month, plus any month missed since the last run (the PC was off over a month end), at most 3 back.
+    The very first run bills only the current month: an install never back-bills history."""
+    from models import JobStatus
+    cur = today.replace(day=1)
+    row = db.session.get(JobStatus, "invoices_monthly")
+    months = [cur]
+    if row and row.detail and len(row.detail) == 7:
+        try:
+            y, m = map(int, row.detail.split("-"))
+            last = date(y, m, 1)
+        except ValueError:
+            return months
+        probe = cur
+        for _ in range(3):
+            prev = (probe - timedelta(days=1)).replace(day=1)
+            if prev <= last:
+                break
+            months.insert(0, prev)
+            probe = prev
+    return months
+
+
 def run_scheduled(app):
     with app.app_context():
         try:
-            generate_monthly_invoices()
+            from models import JobStatus
+            today = date.today()
+            for month in _months_to_bill(today):
+                generate_monthly_invoices(month=month)
+            row = db.session.get(JobStatus, "invoices_monthly") or JobStatus(name="invoices_monthly")
+            row.ran_at, row.ok, row.detail = datetime.utcnow(), True, f"{today:%Y-%m}"
+            db.session.add(row)
+            db.session.commit()
         except Exception as e:           # never let a job crash the scheduler
             db.session.rollback()
             print(f"invoice generation failed: {e}")

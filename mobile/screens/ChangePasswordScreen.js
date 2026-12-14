@@ -1,6 +1,6 @@
 // Change password — available to every role (owner, manager, maintenance, tenant).
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, TextInput, TouchableOpacity, ActivityIndicator, Alert, ScrollView } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, TextInput, TouchableOpacity, ActivityIndicator, Alert, ScrollView, Platform } from 'react-native';
 import { authService } from '../api/AuthService';
 import { authApi } from '../api/services';
 
@@ -12,6 +12,49 @@ export default function ChangePasswordScreen({ navigation }) {
   const [again, setAgain] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+
+  // Sign in with Google: tied to one Google account, turned on here with the password (browser app)
+  const [googleId, setGoogleId] = useState(null);
+  const [linked, setLinked] = useState(false);
+  const [gMsg, setGMsg] = useState('');
+  const curRef = useRef('');
+  curRef.current = cur;
+  useEffect(() => {
+    authApi.me().then(m => setLinked(!!m.google_linked)).catch(() => {});
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      authService.authConfig().then(c => c && c.google_client_id && setGoogleId(c.google_client_id)).catch(() => {});
+    }
+  }, []);
+  useEffect(() => {
+    if (!googleId || linked) return undefined;
+    let alive = true;
+    const onCredential = async (resp) => {
+      if (!curRef.current) { setGMsg('Type your current password above first, then press the Google button.'); return; }
+      try {
+        const r = await authApi.googleLink(resp.credential, curRef.current);
+        if (alive) { setLinked(true); setGMsg(`Google sign-in is on (${r.google_email}).`); setCur(''); }
+      } catch (e) { if (alive) setGMsg(e.message); }
+    };
+    const draw = () => {
+      const g = window.google && window.google.accounts && window.google.accounts.id;
+      const box = document.getElementById('google-link');
+      if (!g || !box || !alive) return;
+      g.initialize({ client_id: googleId, callback: onCredential, ux_mode: 'popup', auto_select: false });
+      box.innerHTML = '';
+      g.renderButton(box, { theme: 'outline', size: 'large', text: 'continue_with', shape: 'pill', width: 280 });
+    };
+    if (window.google && window.google.accounts) draw();
+    else {
+      let tag = document.getElementById('gsi-script');
+      if (!tag) {
+        tag = document.createElement('script');
+        tag.id = 'gsi-script'; tag.src = 'https://accounts.google.com/gsi/client'; tag.async = true; tag.defer = true;
+        document.head.appendChild(tag);
+      }
+      tag.addEventListener('load', draw);
+    }
+    return () => { alive = false; };
+  }, [googleId, linked]);
 
   const submit = async () => {
     setErr('');
@@ -49,6 +92,26 @@ export default function ChangePasswordScreen({ navigation }) {
           {busy ? <ActivityIndicator color="#fff" /> : <Text style={s.btnText}>Change password</Text>}
         </TouchableOpacity>
         <Text style={s.note}>You will be signed out on all devices and need to log in again.</Text>
+
+        {googleId ? (
+          <View style={{ marginTop: 30 }}>
+            <Text style={[s.label, { fontWeight: '700' }]}>Sign in with Google</Text>
+            {linked ? (
+              <>
+                <Text style={s.note}>On: this login opens with your Google account.</Text>
+                <TouchableOpacity onPress={async () => { try { await authApi.googleUnlink(); setLinked(false); setGMsg('Google sign-in is off.'); } catch (e) { setGMsg(e.message); } }}>
+                  <Text style={[s.note, { color: '#4f8ef7' }]}>Turn off</Text>
+                </TouchableOpacity>
+              </>
+            ) : (
+              <>
+                <Text style={s.note}>Type your current password above, then choose your Google account:</Text>
+                <View style={{ alignItems: 'center', marginTop: 10 }}><View nativeID="google-link" style={{ minHeight: 44 }} /></View>
+              </>
+            )}
+            {gMsg ? <Text style={[s.note, { color: '#cbd5e1' }]}>{gMsg}</Text> : null}
+          </View>
+        ) : null}
       </ScrollView>
     </View>
   );

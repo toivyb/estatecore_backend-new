@@ -86,7 +86,8 @@ def test_ach_pending_blocks_other_payments_and_flags_double_pay(client, world, a
     # staff can still record it on purpose; it's logged, and when the debit lands the double payment is flagged
     r = client.post(f"/tenants/{tid}/payments", headers=auth.adminA, json={"amount": 1000, "invoice_id": inv, "force": True})
     assert r.status_code == 201
-    assert M.AuditEvent.query.filter_by(action="payment.recorded_during_ach").count() == 1
+    ev = M.AuditEvent.query.filter_by(action="payment.recorded").one()
+    assert '"during_ach": 1000' in ev.detail
     A.handle_connect_event("payment_intent.succeeded", {"id": "pi_ach", "metadata": {"autopay": "1", "invoice_id": str(inv)}}, "acct_A")
     assert M.PaymentRecord.query.filter_by(stripe_ref="pi_ach").one().status == "confirmed"
     admin_notes = M.Notification.query.filter_by(user_id=A_["admin"], title="Bill paid twice").all()

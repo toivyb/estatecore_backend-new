@@ -168,8 +168,12 @@ def upload_bill():
         if user.role == "platform_admin" and not request.form.get("client_id"):
             return jsonify({"error": "Pick the building this bill is for"}), 400
         org_id = acting_org(user, {"client_id": request.form.get("client_id")})
-    bill, dup = B.create_bill(org_id, data=data, ext=ext, file_name=f.filename, property_id=int(pid) if pid else None,
-                              user_id=user.id, notify=False)
+    try:
+        bill, dup = B.create_bill(org_id, data=data, ext=ext, file_name=f.filename, property_id=int(pid) if pid else None,
+                                  user_id=user.id, notify=False)
+    except B.QuotaFull as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 413
     audit(user, "bill.uploaded", "building_bill", bill.id, org_id=org_id)
     db.session.commit()
     out = _row(bill, full=True)

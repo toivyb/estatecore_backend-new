@@ -20,6 +20,8 @@ from decimal import Decimal
 from money import to_cents
 
 ADMIN_ROLES = ("platform_admin", "super_admin", "property_manager", "property_admin")
+# Records that ARE an online payment (one per PaymentIntent); refunds and dispute holds point at it too.
+PAYMENT_METHODS = ("stripe", "stripe_autopay", "stripe_autopay_ach")
 
 payments_bp = Blueprint("payments", __name__, url_prefix="/payments")
 
@@ -69,12 +71,14 @@ def flag_overpaid(invoice, org=None):
     return over
 
 
-def _admin_org():
-    """(user, org) for an org admin, or (None, error-response)."""
+def _admin_org(owner_only=False):
+    """(user, org) for an org admin, or (None, error-response). owner_only: the account owner only (who gets
+    paid is the owner's decision, not a manager's)."""
     from models import Organization
     user = get_current_user()
-    if not user or user.role not in ADMIN_ROLES:
-        return None, (jsonify({"error": "Admin access required"}), 403)
+    allowed = ("super_admin",) if owner_only else ADMIN_ROLES
+    if not user or user.role not in allowed:
+        return None, (jsonify({"error": "Only the account owner can do that" if owner_only else "Admin access required"}), 403)
     org = Organization.query.get(user.org_id) if user.org_id else None
     if not org:
         return None, (jsonify({"error": "Your account is not attached to an organization"}), 400)
@@ -139,7 +143,7 @@ def onboarding_link(org, back_path="/connect/return"):
 def connect_onboard():
     if not stripe.api_key:
         return jsonify({"error": "Stripe is not configured on this server"}), 503
-    org, err = _admin_org()
+    org, err = _admin_org(owner_only=True)
     if err:
         return err
     try:
@@ -255,7 +259,8 @@ def create_checkout_session():
             payment_intent_data={**pi_data, "metadata": {"invoice_id": str(invoice.id), "org_id": str(org.id)}},
             success_url=f"{base_url}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
             cancel_url=f"{base_url}/payment/cancelled",
-            metadata={"invoice_id": str(invoice.id), "tenant_id": str(invoice.tenant_id), "org_id": str(org.id), "amount_cents": str(amount_cents)},
+            metadata={"invoice_id": str(invoice.id), "tenant_id": str(invoice.tenant_id), "org_id": str(org.id), "amount_cents": str(amount_cents),
+                      "fee_cents": str(fee)},
             stripe_account=org.stripe_account_id,
         )
     except stripe.StripeError as e:
@@ -381,13 +386,52 @@ def _handle_refund(charge, account_id):
     if delta <= 0:
         return   # idempotent: Stripe retries events
     db.session.add(PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=-delta,
-                                 method="stripe_refund", status="confirmed"))
+                                 method="stripe_refund", status="confirmed", stripe_ref=charge.get("payment_intent")))
     db.session.flush()
+    _return_fee(charge, int(charge.get("amount_refunded") or 0), "refund")
     total = sum(p.amount_paid or 0 for p in PaymentRecord.query.filter_by(invoice_id=invoice.id).all()
                 if p.status in (None, "confirmed"))
     invoice.is_paid = total + 0.005 >= float(invoice.amount_due)
     _notify_org_admins(org, "Rent payment refunded", f"${delta:.2f} was refunded on invoice #{invoice.id}.")
     db.session.commit()
+
+
+def _return_fee(charge, cents_back, why):
+    """The platform keeps its cut only of money the landlord keeps: when part of a payment goes back to the tenant
+    (refund or lost dispute), the same share of the platform fee goes back to the landlord. Idempotent."""
+    total = int(charge.get("amount") or 0)
+    pi_id, fee_id = charge.get("payment_intent"), charge.get("application_fee")
+    if isinstance(fee_id, dict):
+        fee_id = fee_id.get("id")
+    if not total or not pi_id:
+        return
+    recs = [p for p in PaymentRecord.query.filter_by(stripe_ref=pi_id).all() if p.method in PAYMENT_METHODS]
+    rec = recs[0] if recs else None
+    if not rec or not rec.platform_fee:
+        return
+    fee_cents = to_cents(rec.platform_fee)
+    want = min(fee_cents, (fee_cents * min(cents_back, total) + total // 2) // total)    # same share, rounded
+    done = to_cents(rec.fee_refunded or 0)
+    if want <= done:
+        return
+    if fee_id and stripe.api_key:
+        try:
+            stripe.ApplicationFee.create_refund(fee_id, amount=want - done, idempotency_key=f"feeback-{fee_id}-{want}")
+        except stripe.StripeError as e:
+            current_app.logger.error("Couldn't return %sc of platform fee %s (%s): %s", want - done, fee_id, why, type(e).__name__)
+            return
+    rec.fee_refunded = want / 100
+    from audit import audit
+    audit(None, "platform_fee.returned", "payment_record", rec.id, org_id=None, cents=want - done, reason=why)
+
+
+def _charge(charge_id, account_id):
+    if not charge_id or not stripe.api_key:
+        return None
+    try:
+        return stripe.Charge.retrieve(charge_id, stripe_account=account_id)
+    except stripe.StripeError:
+        return None
 
 
 def _handle_dispute(dispute, account_id):
@@ -400,9 +444,14 @@ def _handle_dispute(dispute, account_id):
     recs = _disputed_records(dispute, invoice)
     for p in recs:
         p.status = "disputed"            # no longer counted as collected; the balance re-opens
+    amount = int(dispute.get("amount") or 0) / 100
+    if not recs and amount > 0 and not PaymentRecord.query.filter_by(stripe_ref=dispute.get("id"), method="stripe_dispute_hold").first():
+        # Which payment it is about isn't certain (no PaymentIntent, or several of the same amount): instead of guessing,
+        # hold the disputed amount off the balance until the dispute is decided.
+        db.session.add(PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=-amount,
+                                     method="stripe_dispute_hold", status="confirmed", stripe_ref=dispute.get("id")))
     db.session.flush()
     refresh_paid(invoice)
-    amount = int(dispute.get("amount") or 0) / 100
     from audit import audit
     audit(None, "payment.disputed", "rent_invoice", invoice.id, org_id=org.id, amount=amount, records=[p.id for p in recs])
     _notify_org_admins(org, "Payment dispute opened",
@@ -414,14 +463,15 @@ def _handle_dispute(dispute, account_id):
 def _disputed_records(dispute, invoice):
     """The payment(s) the dispute is about: by PaymentIntent, else the matching Stripe payment by amount."""
     pi = dispute.get("payment_intent")
-    recs = PaymentRecord.query.filter_by(invoice_id=invoice.id, stripe_ref=pi).all() if pi else []
+    recs = [p for p in PaymentRecord.query.filter_by(invoice_id=invoice.id, stripe_ref=pi).all()
+            if p.method in PAYMENT_METHODS] if pi else []
     if not recs:
         cents = int(dispute.get("amount") or 0)
         cands = [p for p in PaymentRecord.query.filter(PaymentRecord.invoice_id == invoice.id, PaymentRecord.method.like("stripe%"),
                                                        PaymentRecord.status.in_(["confirmed", "disputed"]))
                  .order_by(PaymentRecord.id.desc()).all() if p.method != "stripe_refund"]
         same = [p for p in cands if to_cents(p.amount_paid or 0) == cents]
-        recs = same[:1] if same else ([] if cents else cands)     # no amount given: every Stripe payment on the bill
+        recs = same if len(same) == 1 else []      # only when it can only be that one payment; never a guess
     return recs
 
 
@@ -435,7 +485,14 @@ def _handle_dispute_closed(dispute, account_id):
     for p in _disputed_records(dispute, invoice):
         if p.status == "disputed":
             p.status = "confirmed" if won else "disputed_lost"
+    hold = PaymentRecord.query.filter_by(stripe_ref=dispute.get("id"), method="stripe_dispute_hold").first()
+    if hold and won and hold.status == "confirmed":
+        hold.status = "reversed"         # the landlord kept the money: the hold comes off again
     db.session.flush()
+    if not won:
+        ch = _charge(dispute.get("charge"), account_id)
+        if ch:
+            _return_fee(ch, int(dispute.get("amount") or 0), "lost dispute")
     refresh_paid(invoice)
     from audit import audit
     audit(None, "payment.dispute_closed", "rent_invoice", invoice.id, org_id=org.id, outcome=dispute.get("status"))
@@ -483,6 +540,7 @@ def _handle_payment_success(session, account_id):
         method="stripe",
         status="confirmed",
         stripe_ref=(session.get("payment_intent") or None),
+        platform_fee=int((session.get("metadata") or {}).get("fee_cents") or 0) / 100,
     ))
     if sid:
         db.session.add(ExternalRef(org_id=org.id, provider="stripe", entity="checkout", external_id=sid, local_id=invoice.id))
@@ -517,16 +575,18 @@ def list_invoices():
 
 
 # ── Record Cash Payment (admin/manager only) ──────────────────────────────────
-def apply_offline_payment(invoice, amount, method="cash"):
-    """Record a confirmed offline payment; mark the invoice paid once confirmed payments cover it."""
+def apply_offline_payment(invoice, amount, method="cash", commit=True, request_key=None):
+    """Record a confirmed offline payment; mark the invoice paid once confirmed payments cover it.
+    commit=False lets a caller record several parts of one payment all-or-nothing."""
     record = PaymentRecord(tenant_id=invoice.tenant_id, invoice_id=invoice.id, amount_paid=amount,
-                           method=method, status="confirmed")
+                           method=method, status="confirmed", request_key=request_key)
     db.session.add(record)
     db.session.flush()
     total = sum(p.amount_paid or 0 for p in PaymentRecord.query.filter_by(invoice_id=invoice.id).all()
                 if p.status in (None, "confirmed"))
     invoice.is_paid = total + 0.005 >= float(invoice.amount_due)
-    db.session.commit()
+    if commit:
+        db.session.commit()
     return record, total
 
 

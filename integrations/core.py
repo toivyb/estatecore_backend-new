@@ -65,17 +65,74 @@ def _link(org_id, provider, entity, ext_id, lid):
 
 
 class Stats:
-    def __init__(self):
+    def __init__(self, overwrite=False):
         self.data = {e: {"created": 0, "updated": 0, "skipped": 0} for e in ENTITY_ORDER}
         self.errors = []
+        self.overwrite = overwrite        # shadow mode mirrors the other system; otherwise edits made here win
+        self.kept = 0                     # values left as edited in EstateCore
+        self.not_in_source = {}
 
     def err(self, entity, ext, msg):
         self.data[entity]["skipped"] += 1
         if len(self.errors) < 50:
             self.errors.append(f"{entity} {ext}: {msg}")
 
+    def note(self, msg):
+        if len(self.errors) < 50:
+            self.errors.append(msg)
+
     def as_dict(self):
-        return {"entities": self.data, "errors": self.errors}
+        out = {"entities": self.data, "errors": self.errors, "kept_local_edits": self.kept}
+        if self.not_in_source:
+            out["not_in_source"] = self.not_in_source
+        return out
+
+
+EMAIL_RE = re.compile(r"[^@\s,;]+@[^@\s,;]+\.[A-Za-z]{2,}")
+MAX_MONEY = 1_000_000
+
+
+def _v(x):
+    if isinstance(x, (date, datetime)):
+        return x.isoformat()[:10]
+    if isinstance(x, float):
+        return round(x, 2)
+    if isinstance(x, str):
+        return x.strip()
+    return x
+
+
+def _merge(obj, ref, values, st, created):
+    """Apply imported values. A new row takes everything; when mirroring (shadow mode) the other system wins;
+    otherwise a field changes only if nobody edited it here since the last import (or it's still empty)."""
+    import json
+    try:
+        last = json.loads(ref.snapshot) if ref is not None and ref.snapshot else {}
+    except ValueError:
+        last = {}
+    snap = {}
+    for field, value in values.items():
+        if value is None or (isinstance(value, str) and value.strip() == ""):
+            continue
+        snap[field] = _v(value)
+        cur = getattr(obj, field)
+        untouched = field in last and _v(cur) == last[field]
+        if created or st.overwrite or cur in (None, "", 0) or untouched:
+            setattr(obj, field, value)
+        elif _v(cur) != _v(value):
+            st.kept += 1
+    return snap
+
+
+def _save_snapshot(org_id, prov, entity, ext, snap):
+    import json
+    ref = _get(org_id, prov, entity, ext)
+    if ref is not None:
+        ref.snapshot = json.dumps(snap)
+
+
+def _money_ok(v, low=0.0, high=MAX_MONEY):
+    return v is not None and low <= v <= high
 
 
 # ── upserts ──────────────────────────────────────────────────────────────────
@@ -87,16 +144,22 @@ def _upsert_property(org_id, prov, r, st):
     p = Property.query.filter_by(id=ref.local_id, org_id=org_id).first() if ref else None
     kind = "updated"
     if not p:
-        p, kind = Property(org_id=org_id), "created"
+        # the same building already here (added by hand or from another system): link it instead of a duplicate
+        p = Property.query.filter(Property.org_id == org_id, db.func.lower(Property.name) == name.lower()[:120]).first()
+    if not p:
+        p, kind = Property(org_id=org_id, name=name[:120]), "created"
         db.session.add(p)
-    p.name, p.address = name[:120], (r.get("address") or "")[:255]
-    p.units = int(parse_money(r.get("units"), 1) or 1)
+    created = kind == "created"
+    units = parse_money(r.get("units"))
+    if units is not None and not (1 <= units <= 10000):
+        st.note(f"properties {ext}: unit count {units} ignored")
+        units = None
+    snap = _merge(p, ref, {"name": name[:120], "address": (r.get("address") or "")[:255] or None,
+                           "units": int(units) if units else (1 if created else None)}, st, created)
     db.session.flush()
-    if kind == "created" or not ref:
-        if ref:
-            ref.local_id = p.id
-        else:
-            _link(org_id, prov, "properties", ext, p.id)
+    if not ref:
+        _link(org_id, prov, "properties", ext, p.id)
+    _save_snapshot(org_id, prov, "properties", ext, snap)
     st.data["properties"][kind] += 1
 
 
@@ -104,25 +167,41 @@ def _upsert_tenant(org_id, prov, r, st):
     ext, name = r.get("ext_id"), (r.get("name") or "").strip()
     if not ext or not name:
         return st.err("tenants", ext, "needs an id and a name")
+    raw_email = str(r.get("email") or "").strip().lower()
+    email = raw_email if EMAIL_RE.fullmatch(raw_email or "-") else ""
+    if raw_email and not email:
+        st.note(f"tenants {ext}: '{raw_email[:60]}' isn't an email address, left out")
     ref = _get(org_id, prov, "tenants", ext)
     u = User.query.filter_by(id=ref.local_id, org_id=org_id, role="tenant").first() if ref else None
     kind = "updated"
+    if not u and email:
+        same = User.query.filter(db.func.lower(User.email) == email).first()
+        if same and same.org_id == org_id and same.role == "tenant":
+            u = same                     # already here (by hand or another system): link, don't duplicate
     if not u:
-        email = (r.get("email") or "").strip().lower()
-        clash = bool(email) and User.query.filter_by(email=email).first()
+        clash = bool(email) and User.query.filter(db.func.lower(User.email) == email).first()
         if not email or clash:      # never steal or collide with an existing account
-            email = f"imported-{prov}-{org_id}-{ext}@imported.invalid".lower()
             if clash:
-                st.errors.append(f"tenants {ext}: email already used by another account; imported without login email")
-        u = User(email=email, role="tenant", org_id=org_id)    # no password: cannot log in until invited
+                st.note(f"tenants {ext}: email already used by another account; imported without login email")
+            email = f"imported-{prov}-{org_id}-{ext}@imported.invalid".lower()
+        u = User(email=email, role="tenant", org_id=org_id, name=name[:120])    # no password: cannot log in until invited
         db.session.add(u)
         kind = "created"
-    u.name = name[:120]
-    if r.get("plate"):
-        u.plate = str(r["plate"])[:32]
+    else:
+        # a better email from the other system replaces a placeholder (or anything, when mirroring), if it's free
+        if email and email != (u.email or "").lower() and (u.email.endswith("@imported.invalid") or st.overwrite):
+            if not User.query.filter(db.func.lower(User.email) == email, User.id != u.id).first():
+                u.email = email
+            else:
+                st.note(f"tenants {ext}: new email {email} belongs to another account; not changed")
+    created = kind == "created"
+    phone = re.sub(r"[^0-9+()\- .x]", "", str(r.get("phone") or ""))[:40].strip()
+    snap = _merge(u, ref, {"name": name[:120], "phone": phone if sum(c.isdigit() for c in phone) >= 7 else None,
+                           "plate": str(r["plate"])[:32] if r.get("plate") else None}, st, created)
     db.session.flush()
     if not ref:
         _link(org_id, prov, "tenants", ext, u.id)
+    _save_snapshot(org_id, prov, "tenants", ext, snap)
     st.data["tenants"][kind] += 1
 
 
@@ -136,22 +215,35 @@ def _upsert_lease(org_id, prov, r, st):
         return st.err("leases", ext, "unknown tenant or property (import those first)")
     if rent is None:
         return st.err("leases", ext, "monthly rent missing")
+    deposit = parse_money(r.get("deposit"), 0.0)
+    if not _money_ok(rent) or not _money_ok(deposit):
+        return st.err("leases", ext, f"rent {rent} / deposit {deposit} out of range")
     ref = _get(org_id, prov, "leases", ext)
     lease = Lease.query.filter_by(id=ref.local_id, org_id=org_id).first() if ref else None
     kind = "updated"
     if not lease:
         lease, kind = Lease(org_id=org_id, start_date=start or date.today()), "created"
         db.session.add(lease)
-    lease.tenant_id, lease.property_id, lease.unit_number = tid, pid, (str(r.get("unit") or "")[:32] or None)
-    lease.monthly_rent, lease.deposit_amount = rent, parse_money(r.get("deposit"), 0.0)
-    if start:
-        lease.start_date = start
-    lease.end_date = parse_date(r.get("end_date"))
+    end = parse_date(r.get("end_date"))
+    unit = str(r.get("unit") or "")[:32] or None
+    if lease.signed_doc_path:
+        # A signed lease is the legal record: the other system can't change its terms. Say so if they differ.
+        theirs = {"monthly_rent": rent, "deposit_amount": deposit, "unit_number": unit, "end_date": end,
+                  "start_date": start or lease.start_date, "property_id": pid, "tenant_id": tid}
+        differ = [k for k, v in theirs.items() if v is not None and getattr(lease, k) != v]
+        if differ:
+            st.note(f"leases {ext}: signed lease here differs from the other system ({', '.join(differ)}); signed terms kept")
+        snap = None
+    else:
+        snap = _merge(lease, ref, {"tenant_id": tid, "property_id": pid, "unit_number": unit, "monthly_rent": rent,
+                                   "deposit_amount": deposit, "start_date": start, "end_date": end}, st, kind == "created")
     active = parse_bool(r.get("active"))
     lease.is_active = active if active is not None else (lease.end_date is None or lease.end_date >= date.today())
     db.session.flush()
     if not ref:
         _link(org_id, prov, "leases", ext, lease.id)
+    if snap is not None:
+        _save_snapshot(org_id, prov, "leases", ext, snap)
     st.data["leases"][kind] += 1
 
 
@@ -165,14 +257,25 @@ def _upsert_invoice(org_id, prov, r, st):
     amount, due = parse_money(r.get("amount")), parse_date(r.get("due_date"))
     if not ext or not tid or not pid or amount is None or not due:
         return st.err("invoices", ext, "needs id, known tenant, property (or a lease), amount and due date")
+    if not _money_ok(amount):
+        return st.err("invoices", ext, f"amount {amount} out of range")
     ref = _get(org_id, prov, "invoices", ext)
     inv = RentInvoice.query.filter_by(id=ref.local_id, org_id=org_id).first() if ref else None
     kind = "updated"
     if not inv:
         inv, kind = RentInvoice(org_id=org_id), "created"
         db.session.add(inv)
+    online = inv.id and PaymentRecord.query.filter(PaymentRecord.invoice_id == inv.id,
+                                                   PaymentRecord.method.like("stripe%")).first()
     inv.tenant_id, inv.property_id, inv.amount_due, inv.due_date = tid, pid, amount, due
-    inv.is_paid = bool(parse_bool(r.get("paid"), False))
+    if online:
+        # Money taken online through EstateCore (incl. bank debits still clearing) decides whether it's paid,
+        # never the other system's flag.
+        from payments.stripe_routes import refresh_paid
+        db.session.flush()
+        refresh_paid(inv)
+    else:
+        inv.is_paid = bool(parse_bool(r.get("paid"), False))
     db.session.flush()
     if not ref:
         _link(org_id, prov, "invoices", ext, inv.id)
@@ -186,9 +289,13 @@ def _upsert_payment(org_id, prov, r, st):
     when = parse_date(r.get("date"))
     if not ext or not tid or amount is None:
         return st.err("payments", ext, "needs id, known tenant and amount")
+    if not _money_ok(amount, -MAX_MONEY) or amount == 0:
+        return st.err("payments", ext, f"amount {amount} out of range")
     inv_id = local_id(org_id, prov, "invoices", r.get("invoice_ext_id"))
     ref = _get(org_id, prov, "payments", ext)
     pay = PaymentRecord.query.get(ref.local_id) if ref else None
+    if pay and (pay.method or "").startswith("stripe"):
+        return st.err("payments", ext, "an online payment taken in EstateCore isn't changed by an import")
     kind = "updated"
     if not pay:
         pay, kind = PaymentRecord(), "created"
@@ -236,9 +343,12 @@ _UPSERT = {"properties": _upsert_property, "tenants": _upsert_tenant, "leases": 
            "invoices": _upsert_invoice, "payments": _upsert_payment, "maintenance": _upsert_maintenance}
 
 
-def apply_records(org_id, provider, records, dry_run=False):
-    """records: {entity: [normalized dict, ...]}. One bad row never aborts the batch."""
-    st = Stats()
+def apply_records(org_id, provider, records, dry_run=False, full=False):
+    """records: {entity: [normalized dict, ...]}. One bad row never aborts the batch.
+    full=True (a whole sync from another system): also report what's here but no longer there (nothing is deleted)."""
+    from models import Organization
+    org = db.session.get(Organization, org_id)
+    st = Stats(overwrite=bool(org and org.operating_mode == "shadow"))
     for entity in ENTITY_ORDER:
         for r in records.get(entity, []) or []:
             try:
@@ -246,6 +356,15 @@ def apply_records(org_id, provider, records, dry_run=False):
                     _UPSERT[entity](org_id, provider, r, st)
             except Exception as e:      # noqa: BLE001  (row-level isolation is the point)
                 st.err(entity, r.get("ext_id"), f"{type(e).__name__}: {e}")
+    if full:
+        for entity in ("properties", "tenants", "leases"):
+            if entity not in records:
+                continue
+            seen = {str(r.get("ext_id")) for r in records.get(entity) or [] if r.get("ext_id") is not None}
+            gone = [x.external_id for x in ExternalRef.query.filter_by(org_id=org_id, provider=provider, entity=entity).all()
+                    if x.external_id not in seen]
+            if gone:
+                st.not_in_source[entity] = {"count": len(gone), "ids": gone[:10]}
     if dry_run:
         db.session.rollback()
     else:

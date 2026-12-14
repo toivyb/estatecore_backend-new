@@ -19,8 +19,25 @@ def _owner_dict(u):
     return {"id": u.id, "name": u.name, "email": u.email, "is_active": u.is_active is not False}
 
 
+def fee_ledger(org_id, since=None):
+    """What the platform kept from this client's online rent payments: fees taken, returned (refunds, lost disputes), net."""
+    from models import PaymentRecord, RentInvoice
+    q = db.session.query(db.func.coalesce(db.func.sum(PaymentRecord.platform_fee), 0),
+                         db.func.coalesce(db.func.sum(PaymentRecord.fee_refunded), 0), db.func.count(PaymentRecord.id)) \
+        .join(RentInvoice, RentInvoice.id == PaymentRecord.invoice_id) \
+        .filter(RentInvoice.org_id == org_id, PaymentRecord.platform_fee.isnot(None), PaymentRecord.platform_fee > 0,
+                PaymentRecord.status.in_(["confirmed", "disputed", "disputed_lost"]))
+    if since:
+        q = q.filter(PaymentRecord.payment_date >= since)
+    taken, back, n = q.one()
+    from money import money_round
+    return {"payments": n, "taken": money_round(taken or 0), "returned": money_round(back or 0),
+            "net": money_round((taken or 0) - (back or 0))}
+
+
 def _payments(org):
     from payments.stripe_routes import fee_terms
+    from datetime import datetime
     pct, src, free_until = fee_terms(org)
     state = ("ready" if org.stripe_charges_enabled else "incomplete") if org.stripe_account_id else "not_connected"
     return {"stripe": state, "stripe_account_id": org.stripe_account_id,
@@ -28,7 +45,9 @@ def _payments(org):
             "fee_override": org.platform_fee_percent,
             "fee_after_free": (org.platform_fee_percent if org.platform_fee_percent is not None
                                else __import__("platform_config").get_float("PLATFORM_FEE_PERCENT")),
-            "fee_free_until": free_until.isoformat() if free_until else None}
+            "fee_free_until": free_until.isoformat() if free_until else None,
+            "fees_this_month": fee_ledger(org.id, datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)),
+            "fees_all_time": fee_ledger(org.id)}
 
 
 def _summary(org):
@@ -68,14 +87,25 @@ def create_client():
             return jsonify({"error": "Owner password must be at least 12 characters"}), 400
         if User.query.filter(db.func.lower(User.email) == owner_email).first():
             return jsonify({"error": "That email already has a login", "code": "EMAIL_TAKEN"}), 409
+    import plans
+    plan = (data.get("plan") or "essentials").lower()
+    if plan != "free" and plan not in plans.PLANS:
+        return jsonify({"error": "plan must be free, essentials, access or complete"}), 400
     org = Organization(name=name[:120])
+    if plan != "free":
+        # On a plan with the usual free trial, like a self sign-up: a client is free only when chosen on purpose.
+        from datetime import date, timedelta
+        import platform_config as pc
+        org.plan, org.billing_cycle, org.plan_status = plan, (data.get("cycle") or "monthly"), "trialing"
+        org.trial_ends = date.today() + timedelta(days=pc.get_int("PLAN_TRIAL_DAYS"))
+        org.setup_fee_charged = bool(data.get("waive_setup_fee"))
     db.session.add(org)
     db.session.flush()
     if owner_email:
         owner = User(name=owner_name[:120], email=owner_email, role="super_admin", org_id=org.id, is_active=True)
         owner.set_password(owner_password)
         db.session.add(owner)
-    audit(me, "client.create", "organization", org.id, org_id=org.id, name=name)
+    audit(me, "client.create", "organization", org.id, org_id=org.id, name=name, plan=plan)
     db.session.commit()
     return jsonify(_summary(org)), 201
 

@@ -50,6 +50,8 @@ def _covers(staff, property_id):
 def pick_staff(org_id, category, property_id=None):
     """Active staff of this trade (then 'general') with the fewest unfinished jobs; None if nobody fits."""
     from models import MaintenanceRequest, MaintenanceStaff
+    if org_id is None:
+        return None            # filter_by(org_id=None) would match every staff row that has no organization
     for trade in (category, "general"):
         pool = [x for x in MaintenanceStaff.query.filter_by(org_id=org_id, trade=trade, is_active=True).all() if _covers(x, property_id)]
         if pool:
@@ -90,6 +92,8 @@ def _notify_admins(org_id, req, text):
 def dispatch(req, org_id):
     """Assign req to the right person and email them. Caller commits. Returns a summary dict."""
     from models import Lease, Property, User
+    if org_id is None:
+        return {"category": req.category, "assigned_to": None, "emailed": False}
     tenant = User.query.get(req.tenant_id)
     prop = Property.query.get(req.property_id)
     lease = Lease.query.filter_by(tenant_id=req.tenant_id, property_id=req.property_id, is_active=True).first()

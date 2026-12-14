@@ -135,6 +135,49 @@ def auth_config():
                     "signup_open": platform_config.get_yes("SIGNUP_OPEN")})
 
 
+# Roles whose first Google sign-in may link the account by its (Google-verified) email. Everyone else links Google
+# from inside the app, signed in with their password.
+GOOGLE_AUTO_LINK_ROLES = ("tenant",)
+
+
+@auth_bp.route("/auth/google/link", methods=["POST"])
+@jwt_required()
+def google_link():
+    """Tie this login to a Google account (signed in with the password, so it's really them)."""
+    import platform_config
+    user = User.query.get(int(get_jwt_identity()))
+    client_id = platform_config.get("GOOGLE_CLIENT_ID")
+    if not user or not client_id:
+        return jsonify({"error": "Google sign-in isn't set up on this server"}), 503
+    data = request.get_json(silent=True) or {}
+    if not user.check_password(data.get("password") or ""):
+        return jsonify({"error": "Enter your password to turn on Google sign-in", "code": "PASSWORD_REQUIRED"}), 403
+    try:
+        claims = verify_google_credential(data.get("credential") or "", client_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    sub = str(claims.get("sub") or "")
+    other = User.query.filter(User.google_sub == sub, User.id != user.id).first() if sub else None
+    if not sub or other:
+        return jsonify({"error": "That Google account is already used by another login"}), 409
+    user.google_sub = sub
+    from audit import audit
+    audit(user, "auth.google_linked", "user", user.id, google_email=claims.get("email"))
+    db.session.commit()
+    return jsonify({"ok": True, "google_email": claims.get("email")})
+
+
+@auth_bp.route("/auth/google/unlink", methods=["POST"])
+@jwt_required()
+def google_unlink():
+    user = User.query.get(int(get_jwt_identity()))
+    user.google_sub = None
+    from audit import audit
+    audit(user, "auth.google_unlinked", "user", user.id)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
 @auth_bp.route("/auth/google", methods=["POST"])
 def google_login():
     # Rate limited like /auth/login (see create_app).
@@ -146,17 +189,30 @@ def google_login():
     credential = (request.get_json(silent=True) or {}).get("credential") or ""
     if not credential or len(credential) > 8000:
         return jsonify({"error": "Missing Google sign-in"}), 400
+    generic = {"error": "Google sign-in didn't work for this account. Sign in with your email and password, then turn on "
+                        "Google sign-in under Change password.", "code": "GOOGLE_NOT_LINKED"}
     try:
         claims = verify_google_credential(credential, client_id)
     except ValueError as e:
         return jsonify({"error": str(e), "code": "GOOGLE_INVALID"}), 401
-    email = claims["email"].strip().lower()
-    user = User.query.filter(db.func.lower(User.email) == email).first()
+    email, sub = claims["email"].strip().lower(), str(claims.get("sub") or "")
+    if not sub:
+        return jsonify(generic), 403
+    # The Google account (its permanent id), not just the email, decides who this is: an email that was mistyped,
+    # or that Google gave to someone else later, never opens somebody's account.
+    user = User.query.filter_by(google_sub=sub).first()
+    if user is None:
+        user = User.query.filter(db.func.lower(User.email) == email).first()
+        if user is not None and (user.google_sub or user.role not in GOOGLE_AUTO_LINK_ROLES):
+            # Staff logins (and anything already tied to another Google account) must be linked by their owner while
+            # signed in with the password first.
+            user = None
+        elif user is not None:
+            user.google_sub = sub                 # a tenant's first Google sign-in with their verified email
     if not user or user.is_active is False:
         db.session.add(LoginAttempt(email=email, ip=client_ip(), success=False))
         db.session.commit()
-        return jsonify({"error": f"There's no EstateCore login for {email}. Ask whoever manages your account to add this email, "
-                                 "or sign in with your email and password.", "code": "NO_ACCOUNT"}), 403
+        return jsonify(generic), 403            # the same answer whether or not an account exists
     db.session.add(LoginAttempt(email=email, ip=client_ip(), success=True))
     from audit import audit
     audit(user, "auth.google_login", "user", user.id)
@@ -211,6 +267,7 @@ def me():
         "name": user.name,
         "email": user.email,
         "role": user.role,
+        "google_linked": bool(user.google_sub),
     })
 
 
