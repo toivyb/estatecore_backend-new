@@ -298,3 +298,16 @@ def test_lost_response_lookup_reads_every_page(app, world, monkeypatch):
     monkeypatch.setattr(A.stripe.PaymentIntent, "list",
                         staticmethod(lambda **k: {"data": [{"id": "pi_a", "metadata": {}, "status": "succeeded"}], "has_more": True}))
     assert A._earlier_attempt(inv, pm, org) == "unknown"
+
+
+def test_connector_package_downloads_once_with_the_key_inside(client, world, auth):
+    import io, json, zipfile
+    r = client.post("/camera/connectors", json={"property_id": world["A"]["prop"], "name": "Lobby PC", "package": True}, headers=auth.adminA)
+    assert r.status_code == 201
+    url = r.get_json()["package_url"]
+    z = client.get(url)
+    assert z.status_code == 200 and z.mimetype == "application/zip"
+    zf = zipfile.ZipFile(io.BytesIO(z.data))
+    assert {"estate_connector.py", "config.json", "install.bat", "README.txt"} <= set(zf.namelist())
+    assert json.loads(zf.read("config.json"))["connector_key"] == r.get_json()["api_key"]
+    assert client.get(url).status_code == 404                      # used up

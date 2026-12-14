@@ -393,7 +393,70 @@ def create_connector():
     c = Connector(org_id=prop.org_id, property_id=prop.id, name=name, key_hash=_hash(key), key_prefix=key[:8])
     db.session.add(c)
     db.session.commit()
-    return jsonify({"id": c.id, "api_key": key, "note": "Store this key now; it cannot be shown again."}), 201
+    out = {"id": c.id, "api_key": key, "note": "Store this key now; it cannot be shown again."}
+    if data.get("package"):
+        out["package_url"] = _stash_package(_build_package(key, name))
+    return jsonify(out), 201
+
+
+# ── ready-to-install connector package ───────────────────────────────────────
+# The key exists only at the moment of creation (only its hash is stored), so the zip is built then and held in
+# memory for 5 minutes behind a random one-use address: the admin downloads it once, and nothing keeps the key.
+_PACKAGES = {}
+
+
+def _stash_package(blob):
+    now = datetime.utcnow()
+    for t in [t for t, (_, exp) in _PACKAGES.items() if exp < now]:
+        _PACKAGES.pop(t, None)
+    token = secrets.token_urlsafe(32)
+    _PACKAGES[token] = (blob, now + timedelta(minutes=5))
+    return "/camera/connectors/package/" + token
+
+
+def _build_package(key, name):
+    import io
+    import json
+    import zipfile
+    from platform_config import base_url
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "connector")
+    cfg = {"server_url": base_url(), "connector_key": key, "heartbeat_cameras": [],
+           "sources": [{"type": "webhook", "port": 8099, "token": secrets.token_urlsafe(12)}]}
+    install = (
+        "@echo off\r\n"
+        "rem Double-click on the PC at this location: installs and starts the EstateCore connector.\r\n"
+        "cd /d \"%~dp0\"\r\n"
+        "where python >nul 2>nul || (echo Python 3 is not installed. Install it from python.org ^(tick 'Add to PATH'^), then run this again. & pause & exit /b 1)\r\n"
+        "python -m pip install --quiet requests\r\n"
+        "schtasks /Create /TN \"EstateCore Connector\" /SC ONLOGON /RL HIGHEST /F /TR \"cmd /c cd /d \\\"%~dp0\\\" && python estate_connector.py config.json >> connector.log 2>&1\" >nul\r\n"
+        "schtasks /Run /TN \"EstateCore Connector\" >nul\r\n"
+        "echo The connector is running and will start again whenever this PC signs in. Log: %~dp0connector.log\r\n"
+        "pause\r\n")
+    readme = (
+        "EstateCore on-site connector - %s\r\n\r\n"
+        "1. Double-click install.bat on the PC at this location (it needs Python 3).\r\n"
+        "2. Open config.json in Notepad to add your cameras under \"sources\" (see config.example.json).\r\n"
+        "   Then run install.bat again to restart it.\r\n"
+        "3. Keep this folder private: config.json holds this connector's key. If it leaks, revoke the connector in the app.\r\n"
+        % name)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(os.path.join(here, "estate_connector.py"), "estate_connector.py")
+        z.write(os.path.join(here, "config.example.json"), "config.example.json")
+        z.writestr("config.json", json.dumps(cfg, indent=2))
+        z.writestr("install.bat", install)
+        z.writestr("README.txt", readme)
+    return buf.getvalue()
+
+
+@camera_bp.route("/connectors/package/<token>", methods=["GET"])
+def download_package(token):
+    from flask import Response
+    blob, exp = _PACKAGES.pop(token, (None, None))          # one use
+    if blob is None or exp < datetime.utcnow():
+        abort(404)
+    return Response(blob, mimetype="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=estatecore-connector.zip", "Cache-Control": "no-store"})
 
 
 @camera_bp.route("/connectors/<int:cid>", methods=["DELETE"])

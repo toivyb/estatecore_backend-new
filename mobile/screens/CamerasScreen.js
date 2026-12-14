@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Alert, RefreshControl, Modal } from 'react-native';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Alert, RefreshControl, Modal, Linking } from 'react-native';
+import { BASE_URL } from '../api/AuthService';
 import { securityService, propertyService } from '../api/services';
 import FormModal from '../components/FormModal';
 import ChoiceModal from '../components/ChoiceModal';
@@ -19,6 +20,7 @@ export default function CamerasScreen() {
   const [form, setForm] = useState(null);        // { mode: 'add'|'edit'|'connector', camera? }
   const [sheet, setSheet] = useState(null);
   const [newKey, setNewKey] = useState(null);
+  const [pkgUrl, setPkgUrl] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -100,7 +102,8 @@ export default function CamerasScreen() {
         onSubmit={async (v) => {
           if (form.mode === 'connector') {
             if (!v.property_id) throw new Error('Choose the property this connector is at');
-            const r = await securityService.addConnector({ property_id: v.property_id, name: v.name });
+            const r = await securityService.addConnector({ property_id: v.property_id, name: v.name, package: true });
+            setPkgUrl(r.package_url || null);
             setNewKey(r.api_key);
           } else if (edit) {
             await securityService.updateCamera(form.camera.id, { name: v.name, location: v.location || '', zone_type: v.zone_type });
@@ -135,9 +138,10 @@ export default function CamerasScreen() {
       <Modal visible={!!newKey} transparent animationType="fade" onRequestClose={() => setNewKey(null)}>
         <View style={s.overlay}><View style={s.keyCard}>
           <Text style={s.title}>Connector key</Text>
-          <Text style={[s.sub, { marginVertical: 8 }]}>Copy this into the connector now. It is shown only once.</Text>
+          <Text style={[s.sub, { marginVertical: 8 }]}>Download the ready-to-install package and open it on the PC at this location (double-click install.bat). The link works once, for 5 minutes. The key is shown only once.</Text>
+          {pkgUrl ? <TouchableOpacity style={[s.add, { marginBottom: 12 }]} onPress={() => Linking.openURL(`${BASE_URL}${pkgUrl}`)}><Text style={s.addText}>Download connector package</Text></TouchableOpacity> : null}
           <Text selectable style={s.key}>{newKey}</Text>
-          <TouchableOpacity style={s.add} onPress={() => setNewKey(null)}><Text style={s.addText}>Done</Text></TouchableOpacity>
+          <TouchableOpacity style={s.add} onPress={() => { setNewKey(null); setPkgUrl(null); }}><Text style={s.addText}>Done</Text></TouchableOpacity>
         </View></View>
       </Modal>
     </View>
