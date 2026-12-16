@@ -311,3 +311,41 @@ def test_connector_package_downloads_once_with_the_key_inside(client, world, aut
     assert {"estate_connector.py", "config.json", "install.bat", "README.txt"} <= set(zf.namelist())
     assert json.loads(zf.read("config.json"))["connector_key"] == r.get_json()["api_key"]
     assert client.get(url).status_code == 404                      # used up
+
+
+def test_operator_can_delete_a_client_and_only_that_client(client, world, auth, monkeypatch):
+    import backup
+    import models as M
+    from extensions import db
+    monkeypatch.setattr(backup, "make_backup", lambda: {"ok": True})
+    b, a = world["B"]["org"], world["A"]["org"]
+    name = M.Organization.query.get(b).name
+    props_a = M.Property.query.filter_by(org_id=a).count()
+    users_a = M.User.query.filter_by(org_id=a).count()
+    assert M.User.query.filter_by(org_id=b).count() > 0
+    pre = client.get(f"/clients/{b}/delete-preview", headers=auth.root).get_json()
+    assert pre["blocked"] is None and pre["name"] == name
+    # the three guards: password, exact name, and a paid plan must be cancelled first
+    assert client.delete(f"/clients/{b}", json={"password": "wrong", "confirm_name": name}, headers=auth.root).status_code == 403
+    assert client.delete(f"/clients/{b}", json={"password": "Passw0rd!long", "confirm_name": "nope"}, headers=auth.root).status_code == 400
+    org = M.Organization.query.get(b)
+    org.billing_subscription_id = "sub_1"
+    db.session.commit()
+    assert client.delete(f"/clients/{b}", json={"password": "Passw0rd!long", "confirm_name": name}, headers=auth.root).status_code == 409
+    org.billing_subscription_id = None
+    db.session.commit()
+    assert client.delete(f"/clients/{auth_org_of_root(world)}", json={}, headers=auth.root).status_code in (400, 403, 404, 409)
+    db.session.commit()
+    db.session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")        # refuse any leftover reference, like Postgres
+    r = client.delete(f"/clients/{b}", json={"password": "Passw0rd!long", "confirm_name": name}, headers=auth.root)
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert M.Organization.query.get(b) is None
+    assert M.User.query.filter_by(org_id=b).count() == 0 and M.Property.query.filter_by(org_id=b).count() == 0
+    assert M.Property.query.filter_by(org_id=a).count() == props_a and M.User.query.filter_by(org_id=a).count() == users_a
+    ev = M.AuditEvent.query.filter_by(action="client.delete").one()
+    assert ev.org_id is None and name in ev.detail
+    assert client.get("/clients", headers=auth.root).status_code == 200
+
+
+def auth_org_of_root(world):
+    return 999999

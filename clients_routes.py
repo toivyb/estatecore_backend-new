@@ -4,7 +4,7 @@ A client is an Organization. Only the platform admin can list or add clients; ea
 (role 'super_admin') who then sees only that client's own data. The operator can add and edit a client's
 properties and tenants by passing client_id to the normal /properties and /tenants endpoints.
 """
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import jwt_required
 
 from audit import audit
@@ -111,6 +111,63 @@ def create_client():
     audit(me, "client.create", "organization", org.id, org_id=org.id, name=name, plan=plan, mode=mode)
     db.session.commit()
     return jsonify(_summary(org)), 201
+
+
+def _delete_blocker(org):
+    me = get_current_user()
+    if User.query.filter(User.org_id == org.id, User.role == "platform_admin").first() or (me and me.org_id == org.id):
+        return "This is your own organization (it holds your login and your own settings), so it can't be deleted"
+    if org.billing_subscription_id:
+        return "They still have a paid EstateCore plan. Put them on Free (Change plan) first so it is cancelled, then delete"
+    return None
+
+
+@clients_bp.route("/clients/<int:cid>/delete-preview", methods=["GET"])
+@jwt_required()
+@require_roles("platform_admin")
+def delete_preview(cid):
+    from client_delete import counts
+    org = Organization.query.get_or_404(cid)
+    c = counts(cid)
+    return jsonify({"name": org.name, "blocked": _delete_blocker(org), "rows": c,
+                    "properties": c.get("property", 0), "tenants": User.query.filter_by(org_id=cid, role="tenant").count(),
+                    "payments": c.get("payment_record", 0)})
+
+
+@clients_bp.route("/clients/<int:cid>", methods=["DELETE"])
+@jwt_required()
+@require_roles("platform_admin")
+def delete_client(cid):
+    """Permanent. Needs the operator's own password and the client's name typed exactly; a verified backup is taken first."""
+    me = get_current_user()
+    org = Organization.query.get_or_404(cid)
+    data = request.get_json(silent=True) or {}
+    if not me.check_password(data.get("password") or ""):
+        return jsonify({"error": "Enter your own login password to delete a client", "code": "PASSWORD_REQUIRED"}), 403
+    if (data.get("confirm_name") or "").strip() != org.name:
+        return jsonify({"error": "Type the client's name exactly to confirm", "code": "NAME_MISMATCH"}), 400
+    blocked = _delete_blocker(org)
+    if blocked:
+        return jsonify({"error": blocked, "code": "DELETE_BLOCKED"}), 409
+    import backup
+    from client_delete import delete_client as wipe
+    try:
+        b = backup.make_backup()
+        if not b.get("ok"):
+            raise RuntimeError("the backup did not verify")
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"error": f"Not deleted: the safety backup taken first failed ({str(e)[:120]}).", "code": "BACKUP_FAILED"}), 500
+    name = org.name
+    try:
+        removed = wipe(cid)
+        audit(me, "client.delete", "organization", cid, org_id=None, name=name, removed=removed)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        current_app.logger.exception("Deleting a client failed")
+        return jsonify({"error": f"Nothing was deleted: {type(e).__name__}", "code": "DELETE_FAILED"}), 500
+    return jsonify({"deleted": name, "removed": removed, "backup": True})
 
 
 @clients_bp.route("/clients/<int:cid>", methods=["GET"])

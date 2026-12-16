@@ -330,6 +330,8 @@ export const clientService = {
   get:    (id)       => apiClient.get(`/clients/${id}`),
   create: (d)        => apiClient.post('/clients', d),
   update: (id, d)    => apiClient.patch(`/clients/${id}`, d),
+  deletePreview: (id) => apiClient.get(`/clients/${id}/delete-preview`),
+  remove: (id, d)    => apiClient.delete(`/clients/${id}`, d),    // permanent: { password, confirm_name }
   // The client's own Stripe account (rent goes to them; the platform's cut comes off each payment)
   stripeLink:    (id) => apiClient.post(`/clients/${id}/stripe/link`, {}),
   stripeRefresh: (id) => apiClient.post(`/clients/${id}/stripe/refresh`, {}),

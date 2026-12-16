@@ -61,7 +61,7 @@ class ApiClient {
   put(url, data)    { return this.request('PUT',    url, data); }
   patch(url, data)  { return this.request('PATCH',  url, data); }
   del(url)          { return this.request('DELETE', url); }
-  delete(url)       { return this.request('DELETE', url); }  // alias
+  delete(url, data) { return this.request('DELETE', url, data); }  // alias
 
   // Multipart upload (for maintenance photos)
   async upload(endpoint, formData) {

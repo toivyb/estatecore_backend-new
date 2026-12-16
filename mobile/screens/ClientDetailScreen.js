@@ -21,6 +21,7 @@ export default function ClientDetailScreen({ navigation, route }) {
   const [vacant, setVacant] = useState([]);
   const [feeEdit, setFeeEdit] = useState(false);
   const [planEdit, setPlanEdit] = useState(false);
+  const [del, setDel] = useState(null);          // what deleting would remove (shown before asking for the password)
   const [busy, setBusy] = useState(false);
   const stripeAction = async (fn, after) => {
     setBusy(true);
@@ -115,6 +116,11 @@ export default function ClientDetailScreen({ navigation, route }) {
             <TouchableOpacity style={s.smallBtn} onPress={() => navigation.navigate('Import', { clientId: id, name: c.name })}>
               <Text style={s.smallBtnText}>Connect / bring data over</Text>
             </TouchableOpacity>
+            <TouchableOpacity style={s.smallBtn} onPress={async () => {
+              try { const p = await clientService.deletePreview(id); if (p.blocked) Alert.alert('Not yet', p.blocked); else setDel(p); } catch (e) { Alert.alert('Could not check', e.message); }
+            }}>
+              <Text style={[s.smallBtnText, { color: '#f87171' }]}>Delete this client</Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -196,6 +202,23 @@ export default function ClientDetailScreen({ navigation, route }) {
           }
         }} />
 
+      <FormModal visible={!!del} title={`Delete ${c.name} for good?`} submitLabel="Delete forever"
+        fields={[
+          { key: 'note', type: 'custom', render: () => (
+            <Text style={{ color: '#f87171', lineHeight: 20, marginBottom: 6 }}>
+              This removes {del ? `${del.properties} building(s), ${del.tenants} tenant(s), ${del.payments} payment record(s)` : ''} and everything else
+              that belongs to them, including their logins and connections. It cannot be undone. A backup is taken first.
+            </Text>) },
+          { key: 'confirm_name', label: `Type the name exactly: ${c.name}`, required: true },
+          { key: 'password', label: 'Your own login password', secure: true, required: true },
+        ]}
+        onClose={() => setDel(null)}
+        onSubmit={async (v) => {
+          await clientService.remove(id, { password: v.password, confirm_name: v.confirm_name });
+          setDel(null);
+          Alert.alert('Deleted', `${c.name} was removed.`);
+          navigation.goBack();
+        }} />
       <FormModal visible={feeEdit} title={`Your cut from ${c.name}`} submitLabel="Save"
         initialValues={{ fee: c.payments && c.payments.fee_override != null ? String(c.payments.fee_override) : '', free_until: (c.payments && c.payments.fee_free_until) || '' }}
         fields={[
