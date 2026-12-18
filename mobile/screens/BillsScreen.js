@@ -11,6 +11,7 @@ import { BASE_URL, authService } from '../api/AuthService';
 import { fileUrl } from '../utils/fileUrl';
 import { pickFile, appendFile } from '../utils/pickFile';
 import { askYesNo } from '../utils/confirm';
+import { openDownload } from '../utils/download';
 import { Chips, ListPicker } from '../components/Pickers';
 import FormModal from '../components/FormModal';
 
@@ -96,9 +97,11 @@ export default function BillsScreen({ navigation, route }) {
   };
 
   const doExport = async (v) => {
-    const { url } = await billService.exportLink({ ...(v.from ? { from: v.from } : {}), ...(v.to ? { to: v.to } : {}),
-      ...(propertyId ? { property_id: propertyId } : {}) });
-    Linking.openURL(`${BASE_URL}${url}`);
+    try {
+      const { url } = await billService.exportLink({ ...(v.from ? { from: v.from } : {}), ...(v.to ? { to: v.to } : {}),
+        ...(propertyId ? { property_id: propertyId } : {}) });
+      await openDownload(`${BASE_URL}${url}`);
+    } catch (e) { say('Could not prepare the export', e.message); }
   };
 
   const checkNow = async () => {

@@ -5,10 +5,13 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  RefreshControl, Linking, Alert,
+  RefreshControl, Alert, Platform, ActivityIndicator,
 } from 'react-native';
 import { reportService } from '../api/services';
 import { BASE_URL } from '../api/AuthService';
+import { openDownload } from '../utils/download';
+
+const say = (t, m) => (Platform.OS === 'web' ? window.alert(`${t}\n\n${m || ''}`) : Alert.alert(t, m));
 
 const StatTile = ({ label, value, color = '#4f8ef7', prefix = '' }) => (
   <View style={[styles.tile, { borderTopColor: color }]}>
@@ -21,6 +24,7 @@ export default function ReportsScreen() {
   const [summary,    setSummary]    = useState(null);
   const [month,      setMonth]      = useState(currentMonth());
   const [refreshing, setRefreshing] = useState(false);
+  const [preparing,  setPreparing]  = useState(null);
 
   const load = async (pull = false) => {
     if (pull) setRefreshing(true);
@@ -36,25 +40,19 @@ export default function ReportsScreen() {
 
   useEffect(() => { load(); }, []);
 
-  const download = (type) => {
-    Alert.alert(
-      'Download Report',
-      `This will open the ${type} report in your browser for download.`,
-      [
-        { text: 'Cancel' },
-        {
-          text: 'Open',
-          onPress: async () => {
-            try {
-              const { url } = await reportService.downloadLink(type, month);
-              Linking.openURL(`${BASE_URL}${url}`);
-            } catch (e) {
-              Alert.alert('Could not prepare the report', e.message);
-            }
-          },
-        },
-      ]
-    );
+  // One tap downloads directly. (Alert.alert with buttons is a no-op in the
+  // browser build, so a confirm dialog here made every export tap do nothing.)
+  const download = async (type) => {
+    if (preparing) return;
+    setPreparing(type);
+    try {
+      const { url } = await reportService.downloadLink(type, month);
+      await openDownload(`${BASE_URL}${url}`);
+    } catch (e) {
+      say('Could not prepare the report', e.message);
+    } finally {
+      setPreparing(null);
+    }
   };
 
   const months = getPastMonths(6);
@@ -121,13 +119,16 @@ export default function ReportsScreen() {
         { key: 'lateFees', icon: '⚠️', label: 'Late Fees (CSV)',       sub: 'All late fee charges applied' },
         { key: 'pdf',      icon: '📄', label: 'Rent Roll (PDF)',        sub: 'Formatted PDF for printing' },
       ].map(r => (
-        <TouchableOpacity key={r.key} style={styles.exportBtn} onPress={() => download(r.key)}>
+        <TouchableOpacity key={r.key} style={styles.exportBtn} disabled={!!preparing}
+          onPress={() => download(r.key)}>
           <Text style={styles.exportIcon}>{r.icon}</Text>
           <View style={{ flex: 1 }}>
             <Text style={styles.exportLabel}>{r.label}</Text>
-            <Text style={styles.exportSub}>{r.sub}</Text>
+            <Text style={styles.exportSub}>{preparing === r.key ? 'Preparing download…' : r.sub}</Text>
           </View>
-          <Text style={styles.arrow}>→</Text>
+          {preparing === r.key
+            ? <ActivityIndicator color="#4f8ef7" />
+            : <Text style={styles.arrow}>↓</Text>}
         </TouchableOpacity>
       ))}
 
