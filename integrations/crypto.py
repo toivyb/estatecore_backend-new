@@ -78,6 +78,20 @@ def encrypt_config(cfg):
     return _fernet().encrypt(json.dumps(cfg).encode()).decode()
 
 
+def secret_fingerprint(value, purpose="door-code"):
+    """HMAC of a short secret (a 4-digit door code) for equality/collision checks without storing it.
+
+    Keyed with the current encryption key, so a leaked database alone cannot be brute-forced over the
+    10,000 possible codes. If the key rotates, rotate_all() recomputes door-code fingerprints.
+    """
+    import hmac
+    primary = os.environ.get("INTEGRATION_ENC_KEY") or _file_key()
+    if isinstance(primary, str):
+        primary = primary.encode()
+    key = hashlib.sha256(b"fingerprint|" + primary).digest()
+    return hmac.new(key, f"{purpose}|{value}".encode(), hashlib.sha256).hexdigest()
+
+
 def _alarm(what):
     """Remember that saved secrets couldn't be opened, for Server settings and the log."""
     try:
@@ -117,6 +131,18 @@ def rotate_all():
         targets.append((Gate, "config_encrypted"))
     except ImportError:
         pass
+    try:  # door codes: re-encrypt and recompute the collision fingerprint under the current key
+        from models import TenantDoorCode
+        for row in TenantDoorCode.query.all():
+            try:
+                code = decrypt_config(row.code_encrypted, "door code").get("code")
+            except Exception:
+                continue
+            if code:
+                row.code_encrypted = encrypt_config({"code": code})
+                row.code_fingerprint = secret_fingerprint(code)
+    except Exception:
+        db.session.rollback()
     for model, col in targets:
         for row in model.query.all():
             blob = getattr(row, col)

@@ -226,6 +226,8 @@ def update_lease(lid):
             audit(user, "lease.reactivate", "lease", lease.id)
         elif not data["is_active"] and lease.is_active:
             lease.is_active, lease.status = False, "ended"
+            from door_codes import revoke_for_lease
+            revoke_for_lease(lease, user, "lease ended")   # moved out: the door code stops working everywhere
 
     after = {k: str(getattr(lease, k)) for k in before}
     if after != before:
@@ -243,6 +245,8 @@ def deactivate_lease(lid):
     was_pending = lease.status == "pending_signature"
     lease.is_active = False
     lease.status = "cancelled" if was_pending else "ended"
+    from door_codes import revoke_for_lease
+    revoke_for_lease(lease, user, "lease cancelled" if was_pending else "lease ended (move-out)")
     if was_pending:
         from billing import cancel_move_in_charges
         cancel_move_in_charges(lease)
@@ -275,6 +279,8 @@ def activate_lease(lease, user):
     for other in Lease.query.filter_by(tenant_id=lease.tenant_id, is_active=True).filter(Lease.id != lease.id).all():
         other.is_active, other.status = False, "ended"
         other.end_date = other.end_date or max(date.today(), lease.start_date)
+        from door_codes import revoke_for_lease
+        revoke_for_lease(other, user, "replaced by a new lease")
     lease.is_active, lease.status = True, "active"
     from billing import move_in_due_now
     move_in_due_now(lease)                 # deposit + first month still owed are due on the day it is signed

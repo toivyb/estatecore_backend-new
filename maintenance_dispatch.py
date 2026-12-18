@@ -62,20 +62,35 @@ def pick_staff(org_id, category, property_id=None):
     return None
 
 
+def _where(req, prop, unit):
+    bits = []
+    if prop:
+        bits.append(prop.name + (f", {prop.address}" if prop.address else ""))
+    if unit:
+        bits.append(f"unit {unit}")
+    if getattr(req, "location", None):
+        bits.append(req.location)
+    return ", ".join(bits) or "Headquarters / common area"
+
+
 def _email_staff(staff, req, tenant, prop, unit):
     from mailer import send_mail
+    reporter = tenant
+    if reporter is None and getattr(req, "reporter_id", None):
+        from models import User
+        reporter = User.query.get(req.reporter_id)
+    who = "Resident" if tenant else "Reported by management"
     body = (f"Hi {staff.name},\n\nA new {req.category} issue needs attention.\n\n"
             f"Issue: {req.title}\n{(req.description or '').strip()}\n\n"
-            f"Where: {prop.name if prop else ''}{(', ' + prop.address) if prop and prop.address else ''}"
-            f"{(', unit ' + str(unit)) if unit else ''}\n"
-            f"Resident: {tenant.name if tenant else ''}{(' (' + tenant.email + ')') if tenant and tenant.email else ''}\n"
+            f"Where: {_where(req, prop, unit)}\n"
+            f"{who}: {reporter.name if reporter else ''}{(' (' + reporter.email + ')') if reporter and reporter.email else ''}\n"
             f"Request #: {req.id}\n\nPlease contact the property manager once you have scheduled it.\n")
     sent = send_mail(staff.email, f"[EstateCore] New {req.category} issue: {req.title}", body, org_id=staff.org_id)
     if staff.phone:
         from whatsapp import send_whatsapp, whatsapp_configured
         if whatsapp_configured(staff.org_id):
-            wa = (f"New {req.category} issue #{req.id}: {req.title}. {prop.name if prop else ''}"
-                  f"{(' unit ' + str(unit)) if unit else ''}. Resident: {tenant.name if tenant else ''}.")
+            wa = (f"New {req.category} issue #{req.id}: {req.title}. {_where(req, prop, unit)}."
+                  f" {'Resident: ' + tenant.name if tenant else 'Reported by management'}.")
             sent = send_whatsapp(staff.org_id, staff.phone, wa)[0] or sent
     return sent
 
@@ -94,15 +109,15 @@ def dispatch(req, org_id):
     from models import Lease, Property, User
     if org_id is None:
         return {"category": req.category, "assigned_to": None, "emailed": False}
-    tenant = User.query.get(req.tenant_id)
-    prop = Property.query.get(req.property_id)
-    lease = Lease.query.filter_by(tenant_id=req.tenant_id, property_id=req.property_id, is_active=True).first()
+    tenant = User.query.get(req.tenant_id) if req.tenant_id else None
+    prop = Property.query.get(req.property_id) if req.property_id else None
+    lease = Lease.query.filter_by(tenant_id=req.tenant_id, property_id=req.property_id, is_active=True).first() if tenant and prop else None
     req.category = normalize_category(req.category, req.title, req.description)
     staff = pick_staff(org_id, req.category, req.property_id)
     if not staff:
         _notify_admins(org_id, req, f"New {req.category} issue '{req.title}' has nobody to go to. Add a {req.category} person under Maintenance > Staff.")
         return {"category": req.category, "assigned_to": None, "emailed": False}
     req.assigned_staff_id, req.assigned_at = staff.id, datetime.utcnow()
-    emailed = _email_staff(staff, req, tenant, prop, lease.unit_number if lease else None)
+    emailed = _email_staff(staff, req, tenant, prop, getattr(req, 'unit_number', None) or (lease.unit_number if lease else None))
     _notify_admins(org_id, req, f"'{req.title}' sent to {staff.name} ({staff.trade}).{'' if emailed else ' Email is not set up, so they were not emailed.'}")
     return {"category": req.category, "assigned_to": staff.name, "emailed": emailed}

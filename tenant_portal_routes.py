@@ -243,6 +243,10 @@ def submit_maintenance():
     req = MaintenanceRequest(
         tenant_id   = tenant.id,
         property_id = prop_id,
+        org_id      = tenant.org_id,
+        reporter_id = tenant.id,
+        reporter_type = "tenant",
+        unit_number = lease.unit_number,
         title       = title,
         description = desc,
         status      = "Pending",

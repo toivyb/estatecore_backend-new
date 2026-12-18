@@ -112,6 +112,18 @@ export default function TenantDetailScreen({ route, navigation }) {
           <Row label="Balance" value={tenant.balance != null ? `$${Number(tenant.balance).toLocaleString()}` : null} />
         </View>
 
+        {/* Door code — always visible; needs an active lease before a code can be set */}
+        <TouchableOpacity onPress={() => navigation.navigate('DoorCodes', { mode: 'admin', leaseId: tenant.active_lease?.id || null, tenantName: tenant.name, hasLease: !!tenant.active_lease })} activeOpacity={0.8}
+          style={{ backgroundColor: tc('#13161f'), borderRadius: 12, marginHorizontal: 16, marginBottom: 16, padding: 16, borderWidth: 1, borderColor: tc('#1e2130'), flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: tc('#e2e8f0'), fontWeight: '700', fontSize: 15 }}>🔑 Door code</Text>
+            <Text style={{ color: tc('#94a3b8'), fontSize: 13, marginTop: 4 }}>{tenant.active_lease
+              ? "Set, reset or remove this tenant's 4-digit code. Move-out removes it everywhere."
+              : 'Assign a lease first — move this tenant into a unit, then you can set their 4-digit door code here.'}</Text>
+          </View>
+          <Text style={{ color: tc('#4f8ef7'), fontSize: 18, fontWeight: '700' }}>›</Text>
+        </TouchableOpacity>
+
         {/* What the tenant owes right now */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>

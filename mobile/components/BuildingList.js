@@ -5,11 +5,11 @@ import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 const money = (n) => `$${Number(n || 0).toLocaleString()}`;
 
 export function tenantBadge(t) {
-  if (t.lease_status === 'pending_signature') return { text: t.balance > 0 ? `Due at signing ${money(t.balance)}` : 'Waiting for signed lease', color: '#f59e0b' };
-  if (t.rent_status === 'late') return { text: `Late · ${money(t.balance)}`, color: '#f87171' };
-  if (t.rent_status === 'partial') return { text: 'Part paid', color: '#f59e0b' };
-  if (t.rent_status === 'due_soon') return { text: `Due soon · ${money(t.balance)}`, color: '#f59e0b' };
-  return { text: 'Paid up', color: '#34d399' };
+  if (t.lease_status === 'pending_signature') return { text: t.balance > 0 ? `Due at signing ${money(t.balance)}` : 'Waiting for signed lease', color: '#c07f10' };
+  if (t.rent_status === 'late') return { text: `Late · ${money(t.balance)}`, color: '#c0392b' };
+  if (t.rent_status === 'partial') return { text: 'Part paid', color: '#c07f10' };
+  if (t.rent_status === 'due_soon') return { text: `Due soon · ${money(t.balance)}`, color: '#c07f10' };
+  return { text: 'Paid up', color: '#2e9e6b' };
 }
 
 function TenantRow({ t, onPress }) {

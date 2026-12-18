@@ -81,7 +81,10 @@ export default function MaintenanceDetailScreen({ route, navigation }) {
       <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Request Details</Text>
+          <Row label="Property" value={req.property_name || 'Headquarters / common area'} />
           <Row label="Unit" value={req.unit} />
+          <Row label="Location" value={req.location} />
+          <Row label="Reported by" value={req.reporter_type === 'management' ? `Management${req.reporter_name ? ' (' + req.reporter_name + ')' : ''}` : (req.tenant_name || req.reporter_name)} />
           <Row label="Type" value={req.category} />
           <Row label="Assigned to" value={req.assigned_to ? `${req.assigned_to} (${req.assigned_trade})` : 'Nobody yet'} />
           <TouchableOpacity onPress={openReassign} style={{ marginTop: 8 }}><Text style={{ color: '#4f8ef7', fontWeight: '600' }}>{req.assigned_to ? 'Reassign' : 'Assign someone'}</Text></TouchableOpacity>

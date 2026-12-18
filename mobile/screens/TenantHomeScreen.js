@@ -186,6 +186,31 @@ export default function TenantHomeScreen({ navigation }) {
             </TouchableOpacity>
           ))}
 
+          {/* Ask EstateCore */}
+          <TouchableOpacity onPress={() => navigation.navigate('Assistant')} activeOpacity={0.85}
+            style={{ backgroundColor: 'rgb(10,10,10)', borderRadius: 18, padding: 16, marginBottom: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgb(217,164,32)', alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: 'rgb(10,10,10)', fontSize: 21, fontWeight: '800' }}>✦</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: 'rgb(255,255,255)', fontWeight: '800', fontSize: 16 }}>Ask EstateCore</Text>
+              <Text style={{ color: 'rgb(210,190,140)', fontSize: 13, marginTop: 3 }}>“When is rent due?” · “Report a leak…”</Text>
+            </View>
+            <Text style={{ color: 'rgb(240,199,94)', fontSize: 24, fontWeight: '700' }}>›</Text>
+          </TouchableOpacity>
+
+          {/* Door code */}
+          <TouchableOpacity onPress={() => navigation.navigate('DoorCodes', { mode: 'tenant', hasLease: !!(profile?.lease || profile?.unit) })} activeOpacity={0.8}
+            style={{ backgroundColor: tc('#13161f'), borderRadius: 12, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: tc('#1e2130'), flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: tc('#e2e8f0'), fontWeight: '700', fontSize: 15 }}>🔑 My door code</Text>
+              <Text style={{ color: tc('#94a3b8'), fontSize: 13, marginTop: 4 }}>{(profile?.lease || profile?.unit)
+                ? 'Choose or change your own 4-digit code for the building doors.'
+                : 'Your door code unlocks once management assigns your lease/unit.'}</Text>
+            </View>
+            <Text style={{ color: tc('#4f8ef7'), fontSize: 18, fontWeight: '700' }}>›</Text>
+          </TouchableOpacity>
+
           {/* Balance */}
           <View style={[styles.balanceCard, { borderLeftColor: profile?.balance > 0 ? '#f87171' : '#34d399' }]}>
             <Text style={styles.balanceLabel}>Current Balance</Text>

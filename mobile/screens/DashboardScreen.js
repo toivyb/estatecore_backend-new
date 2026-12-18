@@ -1,4 +1,4 @@
-// mobile/screens/DashboardScreen.js
+// mobile/screens/DashboardScreen.js — Modern App redesign (option 1, Dec 18 2026)
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
@@ -7,28 +7,49 @@ import {
 import { dashboardService, clientService, planService } from '../api/services';
 import { authService } from '../api/AuthService';
 import ThemeToggle from '../components/ThemeToggle';
+import EstateCoreHeader, { estateCoreHeaderColors } from '../components/EstateCoreBrand';
 import FormModal from '../components/FormModal';
 import { Chips } from '../components/Pickers';
 import BuildingList from '../components/BuildingList';
-import { tc } from '../theme';
+import { isLight } from '../theme';
 
-const StatCard = ({ label, value, color = '#4f8ef7', sub }) => (
-  <View style={[styles.statCard, { borderLeftColor: color }]}>
-    <Text style={styles.statValue}>{value ?? '—'}</Text>
-    <Text style={styles.statLabel}>{label}</Text>
-    {sub ? <Text style={styles.statSub}>{sub}</Text> : null}
-  </View>
-);
+// Explicit rgb() colours: the theme remapper only rewrites hex, so these keep
+// their contrast in both modes (fixes the washed-out numbers bug).
+const pal = () => isLight()
+  ? { bg: 'rgb(242,242,240)', card: 'rgb(255,255,255)', text: 'rgb(17,17,17)',
+      sub: 'rgb(100,100,100)', border: 'rgb(232,232,228)', tile: 'rgb(255,255,255)' }
+  : { bg: 'rgb(13,12,10)', card: 'rgb(28,25,20)', text: 'rgb(247,242,228)',
+      sub: 'rgb(190,178,150)', border: 'rgb(58,50,36)', tile: 'rgb(28,25,20)' };
+const GOLD = 'rgb(217,164,32)';
+const GOLD_SOFT = 'rgb(240,199,94)';
+const BLACK = 'rgb(10,10,10)';
+
+function StatCard({ label, value, sub, c }) {
+  return (
+    <View style={[styles.statCard, { backgroundColor: c.card }]}>
+      <View style={styles.statBar} />
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.statLabel, { color: c.sub }]}>{label}</Text>
+        <Text style={[styles.statValue, { color: c.text }]}>{value ?? '—'}</Text>
+        {sub ? <Text style={[styles.statSub, { color: c.sub }]}>{sub}</Text> : null}
+      </View>
+    </View>
+  );
+}
 
 export default function DashboardScreen({ navigation }) {
+  const c = pal();
   const [metrics, setMetrics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [role, setRole] = useState(null);
+  const [userName, setUserName] = useState('');
   const [more, setMore] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [plan, setPlan] = useState(null);          // the owner's own EstateCore plan (trial, overdue, paused)
-  useEffect(() => { authService.getUser().then(u => setRole(u && u.role)).catch(() => {}); }, []);
+  const [plan, setPlan] = useState(null);
+  useEffect(() => {
+    authService.getUser().then(u => { setRole(u && u.role); setUserName((u && u.name) || ''); }).catch(() => {});
+  }, []);
   useEffect(() => {
     if (role === 'super_admin') planService.get().then(setPlan).catch(() => {});
   }, [role, reloadKey]);
@@ -42,61 +63,77 @@ export default function DashboardScreen({ navigation }) {
       setPaused('');
     } catch (err) {
       if (/paused because the EstateCore plan|Confirm your email first/.test(err.message || '')) setPaused(err.message);
-      else if (err.message !== 'SESSION_EXPIRED') {
-        Alert.alert('Could not load dashboard', err.message);
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+      else if (err.message !== 'SESSION_EXPIRED') Alert.alert('Could not load dashboard', err.message);
+    } finally { setLoading(false); setRefreshing(false); }
   }, []);
 
   useEffect(() => { load(); }, [load]);
-
   const onRefresh = () => { setRefreshing(true); setReloadKey(k => k + 1); load(true); };
   useEffect(() => navigation.addListener('focus', () => { setReloadKey(k => k + 1); load(true); }), [navigation, load]);
 
-  const logout = async () => {
-    await authService.logout();
-    navigation.replace('Login');
-  };
+  const logout = async () => { await authService.logout(); navigation.replace('Login'); };
+  const initials = userName.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || 'EC';
+  const collected = Number(metrics?.rent_collected || 0);
+  const outstanding = Number(metrics?.rent_outstanding || 0);
+  const monthName = new Date().toLocaleString('en-US', { month: 'long' }).toUpperCase();
+  const progress = collected + outstanding > 0 ? Math.min(collected / (collected + outstanding), 1) : 1;
+
+  const tools = role ? [
+    { label: '🏢  Properties', screen: 'Properties' },
+    { label: '👥  Tenants', screen: 'Tenants' },
+    { label: '🔧  Maintenance', screen: 'Maintenance' },
+    { label: '🚗  Gate Access', screen: 'GateAccess' },
+    { label: '📋  Leases', screen: 'Leases' },
+    { label: '📢  Broadcast', screen: 'Broadcast' },
+    { label: '💡  Building bills', screen: 'Bills' },
+    { label: '📊  Reports', screen: 'Reports' },
+    { label: '🔔  Notifications', screen: 'Notifications' },
+    { label: '🏘️  HOA', screen: 'HOA' },
+    { label: '🎥  Security', screen: 'Security' },
+    { label: '🤖  AI Insights', screen: 'AIInsights' },
+    ...(role === 'super_admin' || role === 'platform_admin' ? [
+      { label: '🧑‍💼  Team logins', screen: 'Users' },
+      { label: '⚙️  Settings', screen: 'Settings' },
+      { label: '🧾  Activity log', screen: 'Audit' },
+    ] : []),
+    ...(role === 'super_admin' && plan && !plan.exempt ? [{ label: '💳  Plan & billing', screen: 'Plan' }] : []),
+    ...(role === 'super_admin' ? [{ label: '📥  Bring data over', screen: 'Import' }] : []),
+    ...(role === 'platform_admin' ? [{ label: '🖥️  Server settings', screen: 'ServerSettings' }] : []),
+  ] : [];
 
   return (
-    <View style={styles.container}>
-      {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Estate Core</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle />
-        <TouchableOpacity onPress={() => navigation.navigate('ChangePassword')} style={{ marginRight: 14 }}>
+    <View style={[styles.container, { backgroundColor: c.bg }]}>
+      <EstateCoreHeader>
+        <ThemeToggle />
+        <TouchableOpacity onPress={() => navigation.navigate('ChangePassword')} style={{ marginRight: 10 }}>
           <Text style={styles.logoutBtn}>Password</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={logout}>
+        <TouchableOpacity onPress={logout} style={{ marginRight: 10 }}>
           <Text style={styles.logoutBtn}>Log out</Text>
-        </TouchableOpacity></View>
-      </View>
+        </TouchableOpacity>
+        <View style={styles.avatar}><Text style={styles.avatarText}>{initials}</Text></View>
+      </EstateCoreHeader>
 
       {loading && !refreshing ? (
-        <ActivityIndicator color="#4f8ef7" style={{ marginTop: 60 }} size="large" />
+        <ActivityIndicator color={GOLD} style={{ marginTop: 60 }} size="large" />
       ) : (
-        <ScrollView
-          contentContainerStyle={styles.scroll}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#4f8ef7" />}
-        >
+        <ScrollView contentContainerStyle={styles.scroll}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={GOLD} />}>
           {paused ? <Text style={styles.pausedText}>{paused}</Text> : null}
           {plan && plan.email_verified === false ? (
-            <TouchableOpacity style={[styles.planBanner, { borderColor: '#f59e0b' }]} activeOpacity={0.85}
+            <TouchableOpacity style={[styles.planBanner, { backgroundColor: c.card, borderColor: GOLD }]} activeOpacity={0.85}
               onPress={async () => {
                 try { const r = await planService.resendVerification(); Alert.alert('Email sent', r.message); }
                 catch (e) { Alert.alert('Could not send', e.message); }
               }}>
-              <Text style={styles.planBannerText}>Confirm your email to start: check your inbox for our link · Send it again</Text>
+              <Text style={[styles.planBannerText, { color: c.text }]}>Confirm your email to start: check your inbox for our link · Send it again</Text>
               <Text style={styles.planBannerArrow}>›</Text>
             </TouchableOpacity>
           ) : null}
-          {plan && !plan.exempt && (plan.status !== 'active') ? (
-            <TouchableOpacity style={[styles.planBanner, { borderColor: plan.status === 'trialing' ? '#a78bfa' : '#f87171' }]}
+          {plan && !plan.exempt && plan.status !== 'active' ? (
+            <TouchableOpacity style={[styles.planBanner, { backgroundColor: c.card, borderColor: plan.status === 'trialing' ? GOLD : 'rgb(192,57,43)' }]}
               onPress={() => navigation.navigate('Plan')} activeOpacity={0.85}>
-              <Text style={styles.planBannerText}>
+              <Text style={[styles.planBannerText, { color: c.text }]}>
                 {plan.status === 'trialing'
                   ? `Free trial: ${plan.trial_days_left} day${plan.trial_days_left === 1 ? '' : 's'} left${plan.card_on_file ? '' : ' · Add a card'}`
                   : plan.status === 'suspended' ? 'Your account is paused · Pay now' : 'A plan payment is overdue · Pay now'}
@@ -104,91 +141,101 @@ export default function DashboardScreen({ navigation }) {
               <Text style={styles.planBannerArrow}>›</Text>
             </TouchableOpacity>
           ) : null}
-          <Text style={styles.sectionLabel}>Overview</Text>
+
+          {/* Gold hero */}
+          <View style={styles.hero}>
+            <Text style={styles.heroLabel}>RENT COLLECTED · {monthName}</Text>
+            <View style={styles.heroRow}>
+              <Text style={styles.heroAmount}>${collected.toLocaleString(undefined, { maximumFractionDigits: 0 })}</Text>
+              <Text style={styles.heroSide}>
+                {outstanding > 0 ? `$${outstanding.toLocaleString(undefined, { maximumFractionDigits: 0 })}\noutstanding` : 'Nothing\noutstanding ✓'}
+              </Text>
+            </View>
+            <View style={styles.heroTrack}>
+              <View style={[styles.heroFill, { width: `${Math.round(progress * 100)}%` }]} />
+            </View>
+          </View>
+
+          {/* Ask AI */}
+          <TouchableOpacity style={styles.askCard} activeOpacity={0.85}
+            onPress={() => navigation.navigate('Assistant')}>
+            <View style={styles.askIcon}><Text style={styles.askIconText}>✦</Text></View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.askTitle}>Ask EstateCore</Text>
+              <Text style={styles.askSub}>“Who paid?” · “Who is overdue?” · type, no forms</Text>
+            </View>
+            <Text style={styles.askArrow}>›</Text>
+          </TouchableOpacity>
+
+          <Text style={[styles.heading, { color: c.text }]}>Quick actions</Text>
+          <View style={styles.quickRow}>
+            {[
+              { icon: '⌂', label: 'Property', screen: 'Properties' },
+              { icon: '♟', label: 'Tenant', screen: 'Tenants' },
+              { icon: '⚒', label: 'Repair', screen: 'Maintenance' },
+              { icon: '▤', label: 'Reports', screen: 'Reports' },
+            ].map(a => (
+              <TouchableOpacity key={a.screen} style={[styles.quickCard, { backgroundColor: c.card }]}
+                onPress={() => navigation.navigate(a.screen)} activeOpacity={0.85}>
+                <View style={styles.quickIcon}><Text style={styles.quickIconText}>{a.icon}</Text></View>
+                <Text style={[styles.quickLabel, { color: c.text }]}>{a.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <Text style={[styles.heading, { color: c.text }]}>Today at a glance</Text>
           <View style={styles.row}>
-            <StatCard label="Properties" value={metrics?.total_properties} color="#4f8ef7" />
-            <StatCard label="Tenants" value={metrics?.total_tenants} color="#34d399" />
+            <StatCard c={c} label="PROPERTIES" value={metrics?.total_properties}
+              sub={metrics?.total_units != null ? `${metrics.total_units} unit${metrics.total_units === 1 ? '' : 's'}` : null} />
+            <StatCard c={c} label="TENANTS" value={metrics?.total_tenants}
+              sub={outstanding > 0 ? 'some balance open' : 'all paid up'} />
           </View>
           <View style={styles.row}>
-            <StatCard
-              label="Occupancy"
+            <StatCard c={c} label="OCCUPANCY"
               value={metrics?.occupancy_rate != null ? `${Math.round(metrics.occupancy_rate)}%` : null}
-              color="#f59e0b"
-              sub={metrics?.total_units != null ? `${metrics.occupied_units} of ${metrics.total_units} units` : null}
-            />
-            <StatCard
-              label="Open Issues"
-              value={metrics?.open_maintenance}
-              color="#f87171"
-            />
+              sub={metrics?.total_units != null ? `${metrics.occupied_units} of ${metrics.total_units} units` : null} />
+            <StatCard c={c} label="OPEN ISSUES" value={metrics?.open_maintenance}
+              sub={metrics?.open_maintenance ? 'needs attention' : 'All clear'} />
           </View>
 
-          <Text style={styles.sectionLabel}>Financials</Text>
-          <View style={styles.row}>
-            <StatCard
-              label="Rent Collected"
-              value={metrics?.rent_collected != null ? `$${Number(metrics.rent_collected).toLocaleString()}` : null}
-              color="#34d399"
-              sub="this month"
-            />
-            <StatCard
-              label="Outstanding"
-              value={metrics?.rent_outstanding != null ? `$${Number(metrics.rent_outstanding).toLocaleString()}` : null}
-              color="#f87171"
-              sub="unpaid"
-            />
-          </View>
+          {role === 'platform_admin' ? <ClientsBlock navigation={navigation} reloadKey={reloadKey} c={c} /> : null}
 
-          {role === 'platform_admin' ? (
-            <ClientsBlock navigation={navigation} reloadKey={reloadKey} />
-          ) : null}
-
-          {/* Nav tiles (for the platform admin they sit behind "More tools") */}
           {role === 'platform_admin' ? (
             <TouchableOpacity onPress={() => setMore(m => !m)} style={styles.moreBtn}>
-              <Text style={styles.moreText}>{more ? '▾' : '▸'}  More tools</Text>
+              <Text style={[styles.moreText, { color: c.text }]}>{more ? '▾' : '▸'}  More tools</Text>
             </TouchableOpacity>
-          ) : role ? <Text style={styles.sectionLabel}>Manage</Text> : null}
-          {role && (role !== 'platform_admin' || more) && [
-            { label: '🏢  Properties',    screen: 'Properties',     color: '#1e2a45' },
-            { label: '👥  Tenants',       screen: 'Tenants',        color: '#1a2e25' },
-            { label: '🔧  Maintenance',   screen: 'Maintenance',    color: '#2a1f1f' },
-            { label: '🚗  Gate Access',   screen: 'GateAccess',     color: '#1f1f2a' },
-            { label: '📋  Leases',        screen: 'Leases',         color: '#1e2130' },
-            { label: '📢  Broadcast',     screen: 'Broadcast',      color: '#1f1a2a' },
-            { label: '💡  Building bills', screen: 'Bills',         color: '#2a2a1a' },
-            { label: '📊  Reports',       screen: 'Reports',        color: '#1a2a20' },
-            { label: '🔔  Notifications', screen: 'Notifications',  color: '#2a1f1a' },
-            { label: '🏘️  HOA',            screen: 'HOA',            color: '#1f2a2a' },
-            { label: '🎥  Security',       screen: 'Security',       color: '#2a1a1a' },
-            { label: '🤖  AI Insights',   screen: 'AIInsights',     color: '#1a1f35' },
-            ...(role === 'super_admin' || role === 'platform_admin' ? [
-              { label: '🧑‍💼  Team logins',   screen: 'Users',          color: '#1e2a45' },
-              { label: '⚙️  Settings',      screen: 'Settings',       color: '#1a1f35' },
-              { label: '🧾  Activity log',  screen: 'Audit',          color: '#1a1f35' },
-            ] : []),
-            ...(role === 'super_admin' && plan && !plan.exempt ? [{ label: '💳  Plan & billing', screen: 'Plan', color: '#1a1f35' }] : []),
-            ...(role === 'super_admin' ? [{ label: '📥  Bring data over', screen: 'Import', color: '#1a1f35' }] : []),
-            ...(role === 'platform_admin' ? [{ label: '🖥️  Server settings', screen: 'ServerSettings', color: '#1a1f35' }] : []),
-          ].map(({ label, screen, color }) => (
-            <TouchableOpacity
-              key={screen}
-              style={[styles.navTile, { backgroundColor: tc(color) }]}
-              onPress={() => navigation.navigate(screen)}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.navTileText}>{label}</Text>
-              <Text style={styles.navArrow}>›</Text>
+          ) : role ? <Text style={[styles.heading, { color: c.text }]}>Manage</Text> : null}
+          {role && (role !== 'platform_admin' || more) && tools.map(({ label, screen }) => (
+            <TouchableOpacity key={screen} style={[styles.navTile, { backgroundColor: c.card }]}
+              onPress={() => navigation.navigate(screen)} activeOpacity={0.8}>
+              <Text style={[styles.navTileText, { color: c.text }]}>{label}</Text>
+              <Text style={[styles.navArrow, { color: c.sub }]}>›</Text>
             </TouchableOpacity>
           ))}
         </ScrollView>
       )}
+
+      {/* Bottom nav */}
+      <View style={[styles.bottomNav, { backgroundColor: c.card, borderTopColor: c.border }]}>
+        {[
+          { icon: '⌂', label: 'Home', active: true, onPress: () => {} },
+          { icon: '▦', label: 'Properties', onPress: () => navigation.navigate('Properties') },
+          { icon: '♟', label: 'Tenants', onPress: () => navigation.navigate('Tenants') },
+          { icon: '⚒', label: 'Repairs', onPress: () => navigation.navigate('Maintenance') },
+          { icon: '•••', label: 'More', onPress: () => setMore(true) },
+        ].map(t => (
+          <TouchableOpacity key={t.label} style={styles.bottomTab} onPress={t.onPress} activeOpacity={0.8}>
+            <Text style={[styles.bottomIcon, { color: t.active ? GOLD : c.sub }]}>{t.icon}</Text>
+            <Text style={[styles.bottomLabel, { color: t.active ? GOLD : c.sub }]}>{t.label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
     </View>
   );
 }
 
 // Platform admin: every client, and under each one their buildings with the tenants inside.
-function ClientsBlock({ navigation, reloadKey }) {
+function ClientsBlock({ navigation, reloadKey, c }) {
   const [rows, setRows] = useState(null);
   const [open, setOpen] = useState({});          // client id -> detail (buildings + tenants) once loaded
   const [adding, setAdding] = useState(false);
@@ -219,10 +266,10 @@ function ClientsBlock({ navigation, reloadKey }) {
   return (
     <View>
       <View style={styles.clientsHead}>
-        <Text style={[styles.sectionLabel, { marginTop: 0, marginBottom: 0 }]}>Clients{rows ? ` (${rows.length})` : ''}</Text>
+        <Text style={[styles.sectionLabel, { marginTop: 0, marginBottom: 0, color: c.text }]}>Clients{rows ? ` (${rows.length})` : ''}</Text>
         <TouchableOpacity onPress={() => setAdding(true)}><Text style={styles.addLink}>+ Add client</Text></TouchableOpacity>
       </View>
-      {rows === null ? <ActivityIndicator color="#4f8ef7" style={{ marginVertical: 20 }} /> :
+      {rows === null ? <ActivityIndicator color={GOLD} style={{ marginVertical: 20 }} /> :
         rows.length === 0 ? <Text style={styles.emptyText}>No clients yet. Tap + Add client.</Text> :
         rows.map(c => (
           <View key={c.id} style={styles.clientCard}>
@@ -236,7 +283,7 @@ function ClientsBlock({ navigation, reloadKey }) {
               </TouchableOpacity>
             </View>
             {open[c.id] ? (
-              <View style={{ paddingHorizontal: 10, paddingBottom: 6 }}>
+              <View style={{ paddingHorizontal: 10, paddingBottom: 6, backgroundColor: c.card, borderBottomLeftRadius: 24, borderBottomRightRadius: 24 }}>
                 <BuildingList compact
                   buildings={open[c.id].property_list}
                   unassigned={open[c.id].unassigned_tenants || []}
@@ -275,45 +322,59 @@ function ClientsBlock({ navigation, reloadKey }) {
   );
 }
 
+
 const styles = StyleSheet.create({
-  pausedText: { color: '#f87171', fontSize: 14, marginBottom: 12, lineHeight: 20 },
-  planBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderRadius: 12, padding: 14, marginBottom: 14, backgroundColor: '#13161f' },
-  planBannerText: { color: '#e2e8f0', fontWeight: '700', fontSize: 14, flex: 1 },
-  planBannerArrow: { color: '#64748b', fontSize: 20 },
-  container: { flex: 1, backgroundColor: '#0f1117' },
-  header: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    paddingHorizontal: 20, paddingTop: 56, paddingBottom: 16,
-    backgroundColor: '#13161f', borderBottomWidth: 1, borderBottomColor: '#1e2130',
-  },
-  headerTitle: { fontSize: 20, fontWeight: '700', color: '#e2e8f0' },
-  logoutBtn: { fontSize: 14, color: '#64748b' },
-  scroll: { padding: 20, paddingBottom: 40 },
-  sectionLabel: { fontSize: 12, fontWeight: '600', color: '#475569', letterSpacing: 1, marginBottom: 10, marginTop: 16, textTransform: 'uppercase' },
+  container: { flex: 1 },
+  logoutBtn: { fontSize: 13, color: estateCoreHeaderColors.CREAM },
+  avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: GOLD, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: BLACK, fontWeight: '800', fontSize: 15 },
+  scroll: { padding: 18, paddingBottom: 34 },
+  pausedText: { color: 'rgb(179,55,47)', fontSize: 14, marginBottom: 12, lineHeight: 20 },
+  planBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderRadius: 16, padding: 14, marginBottom: 14 },
+  planBannerText: { fontWeight: '700', fontSize: 14, flex: 1 },
+  planBannerArrow: { color: GOLD, fontSize: 20 },
+  hero: { backgroundColor: GOLD_SOFT, borderRadius: 28, padding: 22, marginBottom: 14 },
+  heroLabel: { color: BLACK, fontSize: 13, fontWeight: '800', letterSpacing: 1.2 },
+  heroRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: 8 },
+  heroAmount: { color: BLACK, fontSize: 52, fontWeight: '900' },
+  heroSide: { color: BLACK, fontSize: 17, fontWeight: '800', textAlign: 'right', lineHeight: 22 },
+  heroTrack: { height: 9, borderRadius: 5, backgroundColor: 'rgba(0,0,0,0.18)', marginTop: 16, overflow: 'hidden' },
+  heroFill: { height: 9, borderRadius: 5, backgroundColor: BLACK },
+  askCard: { backgroundColor: BLACK, borderRadius: 22, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 13, marginBottom: 22 },
+  askIcon: { width: 46, height: 46, borderRadius: 23, backgroundColor: GOLD, alignItems: 'center', justifyContent: 'center' },
+  askIconText: { color: BLACK, fontSize: 22, fontWeight: '800' },
+  askTitle: { color: 'rgb(255,255,255)', fontSize: 17, fontWeight: '800' },
+  askSub: { color: 'rgb(210,190,140)', fontSize: 13, marginTop: 3 },
+  askArrow: { color: GOLD_SOFT, fontSize: 26, fontWeight: '700' },
+  heading: { fontSize: 21, fontWeight: '800', marginBottom: 12, marginTop: 4 },
+  quickRow: { flexDirection: 'row', gap: 10, marginBottom: 22 },
+  quickCard: { flex: 1, borderRadius: 22, paddingVertical: 16, alignItems: 'center', gap: 9 },
+  quickIcon: { width: 52, height: 52, borderRadius: 16, backgroundColor: BLACK, alignItems: 'center', justifyContent: 'center' },
+  quickIconText: { color: GOLD_SOFT, fontSize: 24, fontWeight: '800' },
+  quickLabel: { fontSize: 13, fontWeight: '700' },
   row: { flexDirection: 'row', gap: 12, marginBottom: 12 },
-  statCard: {
-    flex: 1, backgroundColor: '#13161f', borderRadius: 12,
-    padding: 16, borderLeftWidth: 3,
-  },
-  statValue: { fontSize: 24, fontWeight: '700', color: '#e2e8f0' },
-  statLabel: { fontSize: 12, color: '#64748b', marginTop: 4 },
-  statSub: { fontSize: 11, color: '#475569', marginTop: 2 },
-  navTile: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    padding: 18, borderRadius: 12, marginBottom: 10,
-    borderWidth: 1, borderColor: '#1e2130',
-  },
-  navTileText: { fontSize: 16, color: '#e2e8f0', fontWeight: '500' },
-  navArrow: { fontSize: 22, color: '#475569' },
-  clientsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, marginBottom: 10 },
-  addLink: { color: '#4f8ef7', fontSize: 14, fontWeight: '600' },
-  emptyText: { color: '#475569', fontSize: 13, marginBottom: 10 },
-  clientCard: { backgroundColor: '#13161f', borderRadius: 12, marginBottom: 10, borderWidth: 1, borderColor: '#1e2130' },
-  clientRow: { flexDirection: 'row', alignItems: 'center', padding: 14 },
-  clientName: { fontSize: 16, fontWeight: '700', color: '#e2e8f0' },
-  clientSub: { fontSize: 12, color: '#64748b', marginTop: 3 },
-  openBtn: { backgroundColor: '#1e3a5f', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, marginLeft: 10 },
-  openText: { color: '#93c5fd', fontWeight: '700', fontSize: 13 },
+  statCard: { flex: 1, borderRadius: 24, padding: 18, flexDirection: 'row', gap: 12, minHeight: 118 },
+  statBar: { width: 5, borderRadius: 3, backgroundColor: GOLD },
+  statLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 1 },
+  statValue: { fontSize: 38, fontWeight: '900', marginTop: 4 },
+  statSub: { fontSize: 13, marginTop: 3 },
+  sectionLabel: { fontSize: 20, fontWeight: '800', color: 'rgb(17,17,17)', marginBottom: 10, marginTop: 16 },
+  clientsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, marginBottom: 10 },
+  addLink: { color: 'rgb(151,119,28)', fontSize: 15, fontWeight: '800' },
+  emptyText: { color: 'rgb(100,100,100)', fontSize: 13, marginBottom: 10 },
+  clientCard: { backgroundColor: BLACK, borderRadius: 24, marginBottom: 12, overflow: 'hidden' },
+  clientRow: { flexDirection: 'row', alignItems: 'center', padding: 18 },
+  clientName: { fontSize: 18, fontWeight: '800', color: 'rgb(255,255,255)' },
+  clientSub: { fontSize: 13, color: 'rgb(205,205,205)', marginTop: 4 },
+  openBtn: { backgroundColor: GOLD_SOFT, borderRadius: 999, paddingHorizontal: 16, paddingVertical: 9, marginLeft: 10 },
+  openText: { color: BLACK, fontWeight: '800', fontSize: 14 },
+  navTile: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 18, borderRadius: 18, marginBottom: 10 },
+  navTileText: { fontSize: 16, fontWeight: '600' },
+  navArrow: { fontSize: 22 },
   moreBtn: { paddingVertical: 12, marginTop: 8 },
-  moreText: { color: '#94a3b8', fontSize: 14, fontWeight: '600' },
+  moreText: { fontSize: 16, fontWeight: '700' },
+  bottomNav: { flexDirection: 'row', borderTopWidth: 1, paddingTop: 8, paddingBottom: 14 },
+  bottomTab: { flex: 1, alignItems: 'center', gap: 2 },
+  bottomIcon: { fontSize: 21, fontWeight: '800' },
+  bottomLabel: { fontSize: 12, fontWeight: '700' },
 });

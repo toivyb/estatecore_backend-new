@@ -21,7 +21,7 @@ export default function App() {
   if (!Navigator) Navigator = require('./navigation/AppNavigator').default;
   return (
     <>
-      <StatusBar barStyle={isLight() ? 'dark-content' : 'light-content'} backgroundColor={isLight() ? '#f3f5f9' : '#0f1117'} />
+      <StatusBar barStyle="light-content" backgroundColor="#0a0a0a" />
       <Navigator />
     </>
   );

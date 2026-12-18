@@ -234,8 +234,15 @@ class PaymentRecord(db.Model):
 class MaintenanceRequest(db.Model):
     __tablename__ = "maintenance_request"
     id = db.Column(db.Integer, primary_key=True)
-    tenant_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
-    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False)
+    # A tenant request has tenant_id; a management/headquarters request need not have a tenant or lease.
+    tenant_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    reporter_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
+    reporter_type = db.Column(db.String(20), nullable=True)          # tenant | management
+    unit_id = db.Column(db.Integer, db.ForeignKey("unit.id"), nullable=True, index=True)
+    unit_number = db.Column(db.String(32), nullable=True)            # snapshot; also allows a unit label with no Unit row
+    location = db.Column(db.String(255), nullable=True)              # common area / headquarters / where in the building
     title = db.Column(db.String(255), nullable=False)
     description = db.Column(db.Text)
     status = db.Column(db.String(50), default="Pending")  # Pending, In Progress, Resolved
@@ -245,7 +252,9 @@ class MaintenanceRequest(db.Model):
     assigned_staff_id = db.Column(db.Integer, db.ForeignKey("maintenance_staff.id"), nullable=True)
     assigned_at = db.Column(db.DateTime, nullable=True)
 
-    tenant = db.relationship("User", backref="maintenance_requests")
+    tenant = db.relationship("User", foreign_keys=[tenant_id], backref="maintenance_requests")
+    reporter = db.relationship("User", foreign_keys=[reporter_id])
+    unit = db.relationship("Unit", foreign_keys=[unit_id])
     assigned_staff = db.relationship("MaintenanceStaff", foreign_keys=[assigned_staff_id])
 
 
@@ -768,3 +777,68 @@ class JobStatus(db.Model):
     ran_at = db.Column(db.DateTime)
     ok = db.Column(db.Boolean)
     detail = db.Column(db.String(500))
+
+
+class TenantDoorCode(db.Model):
+    """A tenant-chosen 4-digit door code for one lease at one property (= one Protector.Net partition).
+
+    The code itself is stored only encrypted (Fernet, like gate settings) so it can be re-sent to the
+    on-site connector until the panel confirms it; it is never returned by the API, emailed or logged.
+    Collision checks use an HMAC fingerprint, unique among live codes at the property, so two tenants
+    in the same building can never hold the same code at once. status:
+    pending (chosen, panel not confirmed yet) -> active -> revoking -> revoked; conflict = the panel
+    already has that PIN on a user EstateCore does not own, tenant must pick another.
+    """
+    __tablename__ = "tenant_door_code"
+    __table_args__ = (
+        db.Index("uq_door_code_property_live", "property_id", "code_fingerprint", unique=True,
+                 sqlite_where=db.text("status IN ('pending','active','revoking')"),
+                 postgresql_where=db.text("status IN ('pending','active','revoking')")),
+        db.Index("uq_door_code_lease_live", "lease_id", unique=True,
+                 sqlite_where=db.text("status IN ('pending','active','revoking')"),
+                 postgresql_where=db.text("status IN ('pending','active','revoking')")),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    tenant_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    lease_id = db.Column(db.Integer, db.ForeignKey("lease.id"), nullable=False, index=True)
+    code_encrypted = db.Column(db.Text, nullable=False)
+    code_fingerprint = db.Column(db.String(64), nullable=False, index=True)
+    status = db.Column(db.String(12), nullable=False, default="pending", index=True)
+    external_user_id = db.Column(db.String(40), nullable=True)   # Protector.Net user id, once the connector reports it
+    valid_from = db.Column(db.DateTime, nullable=True)
+    valid_until = db.Column(db.DateTime, nullable=True)          # lease end (panel-enforced); None = month-to-month
+    last_synced_at = db.Column(db.DateTime, nullable=True)
+    last_error = db.Column(db.String(300), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
+    revoked_at = db.Column(db.DateTime, nullable=True)
+    revoke_reason = db.Column(db.String(80), nullable=True)
+
+    @property
+    def panel_label(self):
+        # First name on the Protector.Net user. The connector only ever touches EC- users, so a bug or a
+        # stolen connector key can never delete staff/owner access that EstateCore did not create.
+        return f"EC-{self.id}"
+
+
+class DoorCodeCommand(db.Model):
+    """One instruction for the on-site connector: put this code on the panel (upsert) or take it off (revoke).
+
+    Unlike a 60-second unlock, these never expire: a revoke that is not carried out leaves a former
+    tenant able to open the door, so it retries with backoff until the connector acks it.
+    """
+    __tablename__ = "door_code_command"
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organization.id"), nullable=True, index=True)
+    property_id = db.Column(db.Integer, db.ForeignKey("property.id"), nullable=False, index=True)
+    door_code_id = db.Column(db.Integer, db.ForeignKey("tenant_door_code.id"), nullable=False, index=True)
+    action = db.Column(db.String(10), nullable=False)            # upsert | revoke
+    status = db.Column(db.String(12), nullable=False, default="pending", index=True)  # pending|sent|done|failed
+    attempts = db.Column(db.Integer, default=0, nullable=False)
+    next_attempt_at = db.Column(db.DateTime, nullable=True, index=True)
+    sent_at = db.Column(db.DateTime, nullable=True)
+    message = db.Column(db.String(300), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)

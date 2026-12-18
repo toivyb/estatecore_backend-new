@@ -3,10 +3,11 @@
 
 import React, { useEffect, useState } from 'react';
 import {
-  View, Image, TextInput, TouchableOpacity,
+  View, TextInput, TouchableOpacity,
   Text, StyleSheet, ActivityIndicator, Alert, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { authService } from '../api/AuthService';
+import { EstateCoreMark, EstateCoreWordmark, estateCoreHeaderColors } from '../components/EstateCoreBrand';
 
 export default function LoginScreen({ navigation }) {
   const [email, setEmail]       = useState('');
@@ -84,14 +85,12 @@ export default function LoginScreen({ navigation }) {
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <Image
-        source={require('../assets/logo.png')}
-        style={styles.logo}
-        resizeMode="contain"
-      />
-
-      <Text style={styles.title}>Estate Core</Text>
-      <Text style={styles.subtitle}>Property Management</Text>
+      <View style={styles.brandCard}>
+        <EstateCoreMark size={54} />
+        <View style={{ marginLeft: 12 }}>
+          <EstateCoreWordmark titleSize={24} />
+        </View>
+      </View>
 
       <TextInput
         style={styles.input}
@@ -168,20 +167,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#0f1117',
     padding: 24,
   },
-  logo: {
-    width: 120,
-    height: 60,
-    marginBottom: 16,
-  },
-  title: {
-    fontSize: 26,
-    fontWeight: '700',
-    color: '#e2e8f0',
-    marginBottom: 4,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: '#64748b',
+  brandCard: {
+    flexDirection: 'row', alignItems: 'center',
+    backgroundColor: estateCoreHeaderColors.BLACK,
+    borderBottomWidth: 3, borderBottomColor: estateCoreHeaderColors.GOLD,
+    borderRadius: 14, paddingHorizontal: 20, paddingVertical: 16,
     marginBottom: 36,
   },
   input: {

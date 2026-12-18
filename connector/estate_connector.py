@@ -106,6 +106,60 @@ class Sink:
                 backoff = min(backoff * 2, 60)
 
 
+def run_door_codes(cfg, sink):
+    """Tenant door codes + Hartmann unlock pulses (config: "hartmann": {...}, optional "gate_keys": [...]).
+
+    Polls EstateCore outbound-only. Codes are applied to Protector.Net and acked; a revoke deletes the
+    panel user so a moved-out tenant's code stops working everywhere. Codes are never logged.
+    """
+    from hartmann import HartmannClient, HartmannError
+    hcfg = cfg.get("hartmann") or {}
+    client = None
+    while True:
+        try:
+            if client is None:
+                client = HartmannClient(hcfg)
+            r = requests.get(f"{sink.url}/door-codes/commands", headers={"X-Connector-Key": sink.key}, timeout=20)
+            if r.status_code == 401:
+                log.error("door codes: connector key rejected by EstateCore")
+                time.sleep(60)
+                continue
+            for cmd in (r.json() or {}).get("commands", []):
+                ack = {"ok": False}
+                try:
+                    if cmd["action"] == "upsert":
+                        uid = client.upsert_code(cmd["label"], cmd.get("tenant_name"), cmd["code"],
+                                                 [d["door_id"] for d in cmd.get("doors", [])],
+                                                 cmd.get("valid_from"), cmd.get("valid_until"),
+                                                 cmd.get("external_user_id"))
+                        ack = {"ok": True, "external_user_id": uid}
+                    elif cmd["action"] == "revoke":
+                        client.revoke_code(cmd["label"], cmd.get("external_user_id"))
+                        ack = {"ok": True}
+                    log.info("door code %s %s done", cmd["action"], cmd["label"])
+                except HartmannError as e:
+                    ack = {"ok": False, "error": str(e)[:300], "pin_conflict": bool(e.pin_conflict)}
+                    log.warning("door code %s %s failed: %s", cmd["action"], cmd["label"], e)
+                requests.post(f"{sink.url}/door-codes/commands/{cmd['id']}/ack", json=ack,
+                              headers={"X-Connector-Key": sink.key}, timeout=20)
+            # Remote unlock pulses queued per gate (X-Gate-Key each)
+            for gate_key in cfg.get("gate_keys", []):
+                gr = requests.get(f"{sink.url}/gates/commands", headers={"X-Gate-Key": gate_key}, timeout=15)
+                for cmd in (gr.json() or {}).get("commands", []) if gr.ok else []:
+                    ok, msg = False, ""
+                    try:
+                        client.pulse_door(cmd["door"])
+                        ok = True
+                    except (HartmannError, TypeError, ValueError) as e:
+                        msg = str(e)[:300]
+                    requests.post(f"{sink.url}/gates/commands/{cmd['id']}/ack", json={"ok": ok, "message": msg},
+                                  headers={"X-Gate-Key": gate_key}, timeout=15)
+        except Exception as e:  # keep the loop alive; EstateCore retries unacked commands
+            log.warning("door code sync error: %s", e)
+            client = None
+        time.sleep(2)
+
+
 def snapshot_b64(url, auth=None):
     try:
         r = requests.get(url, auth=auth, timeout=10)
@@ -210,6 +264,9 @@ def main(path="config.json"):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     cfg = json.load(open(path))
     sink = Sink(cfg["server_url"], cfg["connector_key"])
+    if cfg.get("hartmann"):
+        threading.Thread(target=run_door_codes, args=(cfg, sink), daemon=True).start()
+        log.info("door code sync on (Hartmann Protector.Net)")
     for src in cfg.get("sources", []):
         t = src["type"]
         if t == "hikvision":

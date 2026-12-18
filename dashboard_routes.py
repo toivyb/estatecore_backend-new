@@ -20,6 +20,7 @@ Admins see their org's data; super_admin sees all.
 from datetime import datetime
 
 from flask import Blueprint, jsonify
+from sqlalchemy import or_
 from flask_jwt_extended import jwt_required
 
 from extensions import db
@@ -105,8 +106,10 @@ def _metrics_for_user(user):
         # --- Open maintenance ---
         if prop_ids is None:
             maint_q = MaintenanceRequest.query
-        elif prop_ids:
-            maint_q = MaintenanceRequest.query.filter(MaintenanceRequest.property_id.in_(prop_ids))
+        elif user.org_id:
+            maint_q = MaintenanceRequest.query.filter(or_(
+                MaintenanceRequest.property_id.in_(prop_ids),
+                (MaintenanceRequest.property_id.is_(None)) & (MaintenanceRequest.org_id == user.org_id)))
         else:
             maint_q = MaintenanceRequest.query.filter(False)
 
@@ -164,8 +167,10 @@ def get_summary():
     if user.role in ADMIN_ROLES:
         if prop_ids is None:
             recent_q = MaintenanceRequest.query
-        elif prop_ids:
-            recent_q = MaintenanceRequest.query.filter(MaintenanceRequest.property_id.in_(prop_ids))
+        elif user.org_id:
+            recent_q = MaintenanceRequest.query.filter(or_(
+                MaintenanceRequest.property_id.in_(prop_ids),
+                (MaintenanceRequest.property_id.is_(None)) & (MaintenanceRequest.org_id == user.org_id)))
         else:
             recent_q = MaintenanceRequest.query.filter(False)
     else:

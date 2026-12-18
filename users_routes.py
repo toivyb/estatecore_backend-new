@@ -144,5 +144,7 @@ def deactivate_user(uid):
     staff = MaintenanceStaff.query.filter_by(user_id=u.id).first()
     if staff:
         staff.is_active = False
+    from door_codes import revoke_for_tenant
+    revoke_for_tenant(u.id, me, "login deactivated")   # their door code stops working everywhere too
     db.session.commit()
     return jsonify({"msg": "Login deactivated", **_d(u)})

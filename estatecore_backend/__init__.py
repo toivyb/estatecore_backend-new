@@ -118,6 +118,9 @@ def create_app(config_class=Config):
             app.view_functions[endpoint] = limiter.limit("10 per minute")(view)
     if app.view_functions.get("plans.signup"):                      # new accounts: a few per hour from one address
         app.view_functions["plans.signup"] = limiter.limit("5 per hour;20 per day")(app.view_functions["plans.signup"])
+    if app.view_functions.get("door_codes.create_or_change_door_code"):   # guessing/enumerating codes stays slow
+        app.view_functions["door_codes.create_or_change_door_code"] = limiter.limit(
+            "10 per hour")(app.view_functions["door_codes.create_or_change_door_code"])
 
     # ── Health check (no auth — used by Render + load balancers) ──────────────
     @app.route("/health")
@@ -262,6 +265,8 @@ def _register_blueprints(app):
     app.register_blueprint(units_bp)
     from gates_routes import gates_bp
     app.register_blueprint(gates_bp)
+    from door_codes import door_codes_bp
+    app.register_blueprint(door_codes_bp)
     from plates_routes import plates_bp
     app.register_blueprint(plates_bp)
 
@@ -303,6 +308,9 @@ def _register_blueprints(app):
     from dashboard_routes import dashboard_bp
     app.register_blueprint(dashboard_bp)
 
+    from assistant_routes import assistant_bp
+    app.register_blueprint(assistant_bp)
+
     # Background jobs run in ONE process per host (see scheduler_leader.py)
     from scheduler_leader import is_scheduler_leader
     leader = is_scheduler_leader()
@@ -342,6 +350,7 @@ def _register_blueprints(app):
             ("plans", 7, 20, lambda: _plans.run_daily(app)),
             ("bill_reminders", 8, 10, lambda: _bills.run_reminder_job(app)),
             ("autopay", 9, 0, _autopay_job),
+            ("door_codes", 0, 45, lambda: __import__("door_codes").reconcile(app)),  # moved-out codes stop working
         ]
         scheduler = BackgroundScheduler(job_defaults={"misfire_grace_time": None, "coalesce": True, "max_instances": 1})
         now = _dt.now()

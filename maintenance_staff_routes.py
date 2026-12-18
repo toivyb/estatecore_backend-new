@@ -87,13 +87,12 @@ def remove_staff(sid):
 def assign_request(rid):
     """{staff_id} hands it to that person (and emails them); {} or {"staff_id": null} re-runs automatic assignment."""
     user = get_current_user()
-    req = (MaintenanceRequest.query.join(Property, Property.id == MaintenanceRequest.property_id)
-           .filter(MaintenanceRequest.id == rid))
-    if user.role != "platform_admin":
-        req = req.filter(Property.org_id == user.org_id)
-    req = req.first_or_404()
+    req = MaintenanceRequest.query.filter(MaintenanceRequest.id == rid).first_or_404()
+    prop = Property.query.get(req.property_id) if req.property_id else None
+    org = req.org_id or (prop.org_id if prop else None)
+    if user.role != "platform_admin" and (not user.org_id or org != user.org_id):
+        abort(404)
     data = request.get_json() or {}
-    org = Property.query.get(req.property_id).org_id
     if org is None:
         return jsonify({"error": "This building isn't part of a client yet"}), 400
     if data.get("category"):
@@ -104,10 +103,10 @@ def assign_request(rid):
             abort(404)
         from datetime import datetime
         req.assigned_staff_id, req.assigned_at = s.id, datetime.utcnow()
-        tenant = User.query.get(req.tenant_id)
-        lease = Lease.query.filter_by(tenant_id=req.tenant_id, property_id=req.property_id, is_active=True).first()
+        tenant = User.query.get(req.tenant_id) if req.tenant_id else None
+        lease = Lease.query.filter_by(tenant_id=req.tenant_id, property_id=req.property_id, is_active=True).first() if tenant and prop else None
         req.category = req.category or s.trade
-        emailed = _email_staff(s, req, tenant, Property.query.get(req.property_id), lease.unit_number if lease else None)
+        emailed = _email_staff(s, req, tenant, prop, req.unit_number or (lease.unit_number if lease else None))
         out = {"category": req.category, "assigned_to": s.name, "emailed": emailed}
     else:
         out = dispatch(req, org)
@@ -126,12 +125,16 @@ def _me_staff():
 
 
 def _job(r):
-    tenant = User.query.get(r.tenant_id)
-    prop = Property.query.get(r.property_id)
-    lease = Lease.query.filter_by(tenant_id=r.tenant_id, property_id=r.property_id, is_active=True).first()
+    tenant = User.query.get(r.tenant_id) if r.tenant_id else None
+    prop = Property.query.get(r.property_id) if r.property_id else None
+    reporter = User.query.get(r.reporter_id) if r.reporter_id else None
+    lease = Lease.query.filter_by(tenant_id=r.tenant_id, property_id=r.property_id, is_active=True).first() if tenant and prop else None
     return {"id": r.id, "title": r.title, "description": r.description, "category": r.category, "status": r.status,
             "property": prop.name if prop else None, "address": prop.address if prop else None,
-            "unit": lease.unit_number if lease else None, "tenant_name": tenant.name if tenant else None,
+            "unit": r.unit_number or (lease.unit_number if lease else None), "location": r.location,
+            "reporter_type": r.reporter_type or ("tenant" if tenant else "management"),
+            "reporter_name": reporter.name if reporter else None,
+            "tenant_name": tenant.name if tenant else None,
             "tenant_phone": tenant.phone if tenant else None, "created_at": r.created_at.isoformat()}
 
 
@@ -156,7 +159,9 @@ def my_job_update(rid):
     r.status = status
     from models import Notification
     from datetime import datetime
-    db.session.add(Notification(user_id=r.tenant_id, title="Maintenance update", type="maintenance", is_read=False,
-                                body=f"Your request '{r.title}' is now {status.lower()}.", created_at=datetime.utcnow()))
+    notify_id = r.tenant_id or r.reporter_id
+    if notify_id:
+        db.session.add(Notification(user_id=notify_id, title="Maintenance update", type="maintenance", is_read=False,
+                                    body=f"Your request '{r.title}' is now {status.lower()}.", created_at=datetime.utcnow()))
     db.session.commit()
     return jsonify(_job(r))

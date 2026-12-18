@@ -571,13 +571,15 @@ def list_maintenance():
     user   = get_current_user()
     q      = MaintenanceRequest.query
 
-    # Scope to org via property.  Non-super-admin with no org_id sees nothing.
+    # Scope to org: requests at a visible property, plus this org's headquarters/common-area
+    # requests that have no property. Non-super-admin with no org_id sees nothing.
     if user.role != "platform_admin":
         if not user.org_id:
             return jsonify([])
         from decorators import visible_property_ids
         prop_ids = visible_property_ids(user)
-        q = q.filter(MaintenanceRequest.property_id.in_(prop_ids))
+        q = q.filter(or_(MaintenanceRequest.property_id.in_(prop_ids),
+                         (MaintenanceRequest.property_id.is_(None)) & (MaintenanceRequest.org_id == user.org_id)))
 
     # Optional filters.
     status_f = request.args.get("status")
@@ -607,38 +609,66 @@ def get_maintenance(rid):
 @admin_required
 def create_maintenance():
     """
-    Admin can create a maintenance request on behalf of a tenant.
-    Body: { "tenant_id": int, "property_id": int, "title": str,
-            "description": str, "status": str (opt) }
+    Management/headquarters can create a request directly — no tenant or lease needed.
+    Body: { "title": str, "description": str, "category": str (opt), "status": str (opt),
+            "property_id": int (opt), "unit_id": int (opt), "unit_number": str (opt),
+            "location": str (opt, common area / headquarters), "tenant_id": int (opt) }
+    With no property it is a headquarters/common-area request for the caller's org.
     """
     user = get_current_user()
     data = request.get_json() or {}
 
-    title   = data.get("title", "").strip()
-    desc    = data.get("description", "").strip()
-    tid     = data.get("tenant_id")
-    prop_id = data.get("property_id")
-
+    title    = str(data.get("title") or "").strip()
+    desc     = str(data.get("description") or "").strip()
+    location = str(data.get("location") or "").strip()[:255] or None
     if not title:
         return jsonify({"error": "title is required"}), 400
-    if not tid or not prop_id:
-        return jsonify({"error": "tenant_id and property_id are required"}), 400
-
-    # Property and tenant must both belong to the caller's org (org_scope denies unassigned admins too)
-    prop = org_scope(Property.query, Property, user).filter_by(id=prop_id).first()
-    if not prop:
-        abort(404)
-    tenant = org_scope(User.query, User, user).filter_by(id=tid, role="tenant").first()
-    if not tenant:
-        return jsonify({"error": "tenant not found"}), 404
-
     status_raw = _norm_status(data.get("status", "open"))
     if not status_raw:
         return jsonify({"error": f"status must be one of {sorted(STORED_STATUSES)}"}), 400
+
+    def _opt_id(key):
+        v = data.get(key)
+        if v in (None, ""):
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            abort(400, description=f"{key} must be a number")
+
+    prop_id, tid, unit_id = _opt_id("property_id"), _opt_id("tenant_id"), _opt_id("unit_id")
+    prop = tenant = unit = None
+    if prop_id:
+        prop = org_scope(Property.query, Property, user).filter_by(id=prop_id).first()
+        if not prop:
+            abort(404)
+    if tid:
+        tenant = org_scope(User.query, User, user).filter_by(id=tid, role="tenant").first()
+        if not tenant:
+            return jsonify({"error": "tenant not found"}), 404
+        if prop is None:                       # tenant given, building not: use their active lease's building if any
+            lease = Lease.query.filter_by(tenant_id=tid, is_active=True).first()
+            if lease:
+                prop = org_scope(Property.query, Property, user).filter_by(id=lease.property_id).first()
+                prop_id = prop.id if prop else None
+    if unit_id:
+        if not prop:
+            return jsonify({"error": "Pick the property before picking a unit"}), 400
+        unit = Unit.query.filter_by(id=unit_id, property_id=prop.id).first()
+        if not unit:
+            return jsonify({"error": "unit not found in that property"}), 404
+    unit_number = unit.unit_number if unit else (str(data.get("unit_number") or "").strip()[:32] or None)
+    org_id = prop.org_id if prop else acting_org(user, data)
     req = MaintenanceRequest(
         tenant_id   = tid,
         property_id = prop_id,
-        title       = title,
+        org_id      = org_id,
+        reporter_id = user.id,
+        reporter_type = "management",
+        unit_id     = unit.id if unit else None,
+        unit_number = unit_number,
+        location    = location,
+        title       = title[:255],
         description = desc,
         status      = status_raw,
         photo_url   = None if is_internal(data.get("photo_url")) else data.get("photo_url"),
@@ -648,7 +678,7 @@ def create_maintenance():
     db.session.add(req)
     db.session.flush()
     from maintenance_dispatch import dispatch
-    sent = dispatch(req, prop.org_id)
+    sent = dispatch(req, org_id)
     db.session.commit()
     return jsonify({**_maint_dict(req), "dispatch": sent}), 201
 
@@ -698,13 +728,16 @@ def update_maintenance_status(rid):
     req.status = status
     db.session.commit()
 
-    # Notify the tenant
+    # Notify the tenant, or the management reporter when there is no tenant
     note = data.get("note") or data.get("notes") or ""
     body = f"Your maintenance request '{req.title}' status changed to {status}."
     if note:
         body += f" Note: {note}"
+    notify_id = req.tenant_id or req.reporter_id
+    if not notify_id:
+        return jsonify(_maint_dict(req))
     notif = Notification(
-        user_id    = req.tenant_id,
+        user_id    = notify_id,
         title      = f"Maintenance Update — {status}",
         body       = body,
         type       = "maintenance",
@@ -722,8 +755,11 @@ def _maint_scoped(rid):
     user = get_current_user()
     req  = MaintenanceRequest.query.get_or_404(rid)
     if user.role != "platform_admin":
-        from decorators import require_property_access
-        require_property_access(user, req.property_id)   # org + a manager's property limits; org-less admins see nothing
+        if req.property_id:
+            from decorators import require_property_access
+            require_property_access(user, req.property_id)   # org + a manager's property limits; org-less admins see nothing
+        elif not user.org_id or req.org_id != user.org_id:
+            abort(404)                                        # headquarters request of another org
     return req
 
 
@@ -736,19 +772,31 @@ def _status_slug(status):
 
 
 def _maint_dict(r):
-    # Look up the unit number from the active lease for this tenant+property
+    # Unit: the one management picked, else the active lease for this tenant+property
     lease = Lease.query.filter_by(
         tenant_id=r.tenant_id, property_id=r.property_id, is_active=True
-    ).first()
+    ).first() if r.tenant_id and r.property_id else None
+    prop = Property.query.get(r.property_id) if r.property_id else None
+    tenant = User.query.get(r.tenant_id) if r.tenant_id else None
+    reporter = User.query.get(r.reporter_id) if r.reporter_id else None
+    reporter_type = r.reporter_type or ("tenant" if r.tenant_id else "management")
     return {
         "id":          r.id,
         "tenant_id":   r.tenant_id,
+        "tenant_name": tenant.name if tenant else None,
         "property_id": r.property_id,
+        "property_name": prop.name if prop else None,
+        "org_id":      r.org_id,
+        "reporter_id": r.reporter_id,
+        "reporter_type": reporter_type,
+        "reporter_name": reporter.name if reporter else ("Management" if reporter_type == "management" else None),
+        "unit_id":     r.unit_id,
+        "location":    r.location,
         "title":       r.title,
         "description": r.description,
         "status":      _status_slug(r.status),   # mobile expects 'open'/'in_progress'/'resolved'
         "status_raw":  r.status,                 # human-readable for display
-        "unit":        lease.unit_number if lease else None,
+        "unit":        r.unit_number or (lease.unit_number if lease else None),
         "category":    r.category,
         "assigned_staff_id": r.assigned_staff_id,
         "assigned_to": r.assigned_staff.name if r.assigned_staff else None,
@@ -1025,13 +1073,7 @@ def upload_maintenance_photo(rid):
     For cloud deployments set UPLOAD_FOLDER to a mounted volume path, or swap
     this handler to upload directly to S3/GCS and return a signed URL.
     """
-    req = MaintenanceRequest.query.get_or_404(rid)
-
-    # Scope via the property (organisation + a manager's property limits). Deny by default, also for org-less logins.
-    user = get_current_user()
-    if user.role != "platform_admin":
-        from decorators import require_property_access
-        require_property_access(user, req.property_id)
+    req = _maint_scoped(rid)   # org + property limits; headquarters requests scoped by org
 
     if "photo" not in request.files:
         return jsonify({"error": "No 'photo' file in request"}), 400

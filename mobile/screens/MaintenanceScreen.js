@@ -5,7 +5,7 @@ import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
   TextInput, RefreshControl, ActivityIndicator, Alert,
 } from 'react-native';
-import { maintenanceService, tenantService } from '../api/services';
+import { maintenanceService, tenantService, propertyService, unitService } from '../api/services';
 import FormModal from '../components/FormModal';
 import { ListPicker, Chips } from '../components/Pickers';
 
@@ -21,6 +21,8 @@ export default function MaintenanceScreen({ navigation }) {
   const [filter, setFilter] = useState('open');
   const [adding, setAdding] = useState(false);
   const [tenants, setTenants] = useState([]);
+  const [properties, setProperties] = useState([]);
+  const [unitsByProperty, setUnitsByProperty] = useState({});
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -39,8 +41,15 @@ export default function MaintenanceScreen({ navigation }) {
 
   const openAdd = async () => {
     try {
-      const t = await tenantService.getAll();
-      setTenants((Array.isArray(t) ? t : t.tenants || []).filter(x => x.property_id));
+      const [t, props] = await Promise.all([tenantService.getAll(), propertyService.getAll()]);
+      const propList = Array.isArray(props) ? props : props.properties || [];
+      setTenants(Array.isArray(t) ? t : t.tenants || []);
+      setProperties(propList);
+      const unitLists = await Promise.all(propList.map(async (prop) => {
+        try { const u = await unitService.list(prop.id); return [prop.id, Array.isArray(u) ? u : u.units || []]; }
+        catch { return [prop.id, []]; }
+      }));
+      setUnitsByProperty(Object.fromEntries(unitLists));
       setAdding(true);
     } catch (err) { Alert.alert('Error', err.message); }
   };
@@ -66,7 +75,8 @@ export default function MaintenanceScreen({ navigation }) {
         <Text style={[styles.status, { color: STATUS_COLORS[item.status] || '#64748b' }]}>
           {item.status?.replace('_', ' ')}
         </Text>
-        {item.unit ? <Text style={styles.unit}>Unit {item.unit}</Text> : null}
+        {item.unit ? <Text style={styles.unit}>Unit {item.unit}</Text> : item.location ? <Text style={styles.unit}>{item.location}</Text> : item.property_name ? <Text style={styles.unit}>{item.property_name}</Text> : null}
+        {item.reporter_type === 'management' ? <Text style={styles.unit}>Management</Text> : item.tenant_name ? <Text style={styles.unit}>{item.tenant_name}</Text> : null}
         {item.category ? <Text style={styles.unit}>{item.category}</Text> : null}
         <Text style={[styles.unit, { color: item.assigned_to ? '#34d399' : '#f59e0b' }]}>{item.assigned_to ? `→ ${item.assigned_to}` : 'unassigned'}</Text>
         {item.created_at ? <Text style={styles.date}>{item.created_at.slice(0, 10)}</Text> : null}
@@ -87,19 +97,43 @@ export default function MaintenanceScreen({ navigation }) {
         visible={adding}
         title="New maintenance request"
         submitLabel="Create"
-        fields={[
-          { key: 'tenant_id', label: 'Tenant (the unit comes from their lease)', required: true, type: 'custom',
-            render: (v, set) => <ListPicker value={v} onChange={set} empty="No tenants are in a unit yet. Move a tenant into a unit first."
-              items={tenants.map(t => ({ id: t.id, label: t.name, sub: `${t.property_name} · Unit ${t.unit_number || '-'}` }))} /> },
-          { key: 'title', label: 'What needs fixing', required: true, placeholder: 'e.g. Leaking kitchen faucet' },
-          { key: 'description', label: 'Details' },
-          { key: 'category', label: 'Type of problem (decides who gets it)', type: 'custom', render: (v, set) => (
-            <Chips value={v || 'auto'} onChange={set} options={TRADES.map(t => ({ key: t, label: t === 'auto' ? 'Detect automatically' : t.charAt(0).toUpperCase() + t.slice(1) }))} />) },
-        ]}
+        fields={(values) => {
+          const propId = values.property_id;
+          const units = propId && propId !== 'hq' ? (unitsByProperty[propId] || []) : [];
+          return [
+            { key: 'property_id', label: 'Where — property, or headquarters / common area', type: 'custom',
+              render: (v, set) => <ListPicker value={v || 'hq'} onChange={set}
+                items={[{ id: 'hq', label: 'Headquarters / common area', sub: 'No tenant or lease needed' },
+                        ...properties.map(prop => ({ id: prop.id, label: prop.name, sub: prop.address || '' }))]} /> },
+            ...(propId && propId !== 'hq' ? [
+              { key: 'unit_id', label: 'Unit (or common area)', type: 'custom',
+                render: (v, set) => <ListPicker value={v || 'common'} onChange={set}
+                  empty="No units in this property yet — it will be a common-area request."
+                  items={[{ id: 'common', label: 'Common area / whole building' },
+                          ...units.map(u => ({ id: u.id, label: `Unit ${u.unit_number}`, sub: u.tenant_name ? `Tenant: ${u.tenant_name}` : 'Vacant' }))]} /> },
+            ] : []),
+            { key: 'location', label: 'Exact spot (optional)', placeholder: 'e.g. Lobby, basement, office outlet' },
+            { key: 'tenant_id', label: 'Tenant (optional — leave blank for management)', type: 'custom',
+              render: (v, set) => <ListPicker value={v || 'none'} onChange={set}
+                items={[{ id: 'none', label: 'No tenant — reported by management' },
+                        ...tenants.map(t => ({ id: t.id, label: t.name, sub: t.property_name ? `${t.property_name}${t.unit_number ? ' · Unit ' + t.unit_number : ''}` : '' }))]} /> },
+            { key: 'title', label: 'What needs fixing', required: true, placeholder: 'e.g. Outlet doesn\'t work' },
+            { key: 'description', label: 'Details' },
+            { key: 'category', label: 'Type of problem (decides who gets it)', type: 'custom', render: (v, set) => (
+              <Chips value={v || 'auto'} onChange={set} options={TRADES.map(t => ({ key: t, label: t === 'auto' ? 'Detect automatically' : t.charAt(0).toUpperCase() + t.slice(1) }))} />) },
+          ];
+        }}
         onClose={() => setAdding(false)}
         onSubmit={async (v) => {
-          const t = tenants.find(x => x.id === v.tenant_id);
-          const r = await maintenanceService.create({ tenant_id: t.id, property_id: t.property_id, title: v.title, description: v.description || '', category: v.category && v.category !== 'auto' ? v.category : undefined });
+          const payload = {
+            title: v.title, description: v.description || '',
+            location: (v.location || '').trim() || (v.property_id === 'hq' || !v.property_id ? 'Headquarters / common area' : undefined),
+            category: v.category && v.category !== 'auto' ? v.category : undefined,
+          };
+          if (v.property_id && v.property_id !== 'hq') payload.property_id = v.property_id;
+          if (v.unit_id && v.unit_id !== 'common') payload.unit_id = v.unit_id;
+          if (v.tenant_id && v.tenant_id !== 'none') payload.tenant_id = v.tenant_id;
+          const r = await maintenanceService.create(payload);
           setFilter('open'); load(true);
           const d = r.dispatch || {};
           Alert.alert('Request created', d.assigned_to ? `Sent to ${d.assigned_to} (${d.category})${d.emailed ? ' and emailed.' : '. Email is not set up yet, so they were not emailed.'}` : `Nobody is set up for ${d.category || 'this'} issues yet. Add them under Staff.`);

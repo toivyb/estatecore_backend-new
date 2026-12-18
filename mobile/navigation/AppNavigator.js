@@ -3,6 +3,7 @@ import React from 'react';
 import { Platform } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef, StackActions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { tc } from '../theme';
 
 import SplashScreen          from '../screens/SplashScreen';
 import LoginScreen           from '../screens/LoginScreen';
@@ -26,6 +27,8 @@ import GatesScreen           from '../screens/GatesScreen';
 import CamerasScreen         from '../screens/CamerasScreen';
 import PlatesScreen          from '../screens/PlatesScreen';
 import TenantHomeScreen      from '../screens/TenantHomeScreen';
+import DoorCodesScreen       from '../screens/DoorCodesScreen';
+import AssistantScreen       from '../screens/AssistantScreen';
 
 // ── New feature screens ───────────────────────────────────────────────────────
 import NotificationsScreen   from '../screens/NotificationsScreen';
@@ -68,11 +71,11 @@ const linking = Platform.OS === 'web' ? {
 } : undefined;
 
 const screenOptions = {
-  headerStyle: { backgroundColor: '#13161f' },
-  headerTintColor: '#e2e8f0',
+  headerStyle: { backgroundColor: 'rgb(10, 10, 10)' },
+  headerTintColor: 'rgb(232, 226, 208)',
   headerTitleStyle: { fontWeight: '600', fontSize: 16 },
   headerBackTitleVisible: false,
-  contentStyle: { backgroundColor: '#0f1117' },
+  contentStyle: { backgroundColor: tc('#0f1117') },
 };
 
 const navRef = createNavigationContainerRef();
@@ -146,6 +149,8 @@ export default function AppNavigator() {
 
         {/* Tenant (resident) screen */}
         <Stack.Screen name="TenantHome" component={TenantHomeScreen} options={{ headerShown: false }} />
+        <Stack.Screen name="DoorCodes" component={DoorCodesScreen} options={{ title: 'Door Code', headerShown: true }} />
+        <Stack.Screen name="Assistant" component={AssistantScreen} options={{ headerShown: false }} />
 
         {/* ── New feature screens ─────────────────────────────────────────── */}
         <Stack.Screen

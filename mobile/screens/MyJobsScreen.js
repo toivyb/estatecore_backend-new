@@ -25,6 +25,17 @@ export default function MyJobsScreen({ navigation }) {
         <Text style={s.title}>My jobs</Text>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}><ThemeToggle /><TouchableOpacity onPress={() => navigation.navigate('ChangePassword')} style={{ marginRight: 14 }}><Text style={s.out}>Password</Text></TouchableOpacity><TouchableOpacity onPress={logout}><Text style={s.out}>Log out</Text></TouchableOpacity></View>
       </View>
+      <TouchableOpacity onPress={() => navigation.navigate('Assistant')} activeOpacity={0.85}
+        style={{ backgroundColor: 'rgb(10,10,10)', borderRadius: 16, marginHorizontal: 16, marginTop: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgb(217,164,32)', alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ color: 'rgb(10,10,10)', fontSize: 19, fontWeight: '800' }}>✦</Text>
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: 'rgb(255,255,255)', fontWeight: '800', fontSize: 15 }}>Ask EstateCore</Text>
+          <Text style={{ color: 'rgb(210,190,140)', fontSize: 12, marginTop: 2 }}>Type “my jobs”, “start 12”, “done 12” — no forms</Text>
+        </View>
+        <Text style={{ color: 'rgb(240,199,94)', fontSize: 22, fontWeight: '700' }}>›</Text>
+      </TouchableOpacity>
       <View style={s.tabs}>
         <TouchableOpacity onPress={() => setAll(false)}><Text style={[s.tab, !all && s.tabOn]}>Open</Text></TouchableOpacity>
         <TouchableOpacity onPress={() => setAll(true)}><Text style={[s.tab, all && s.tabOn]}>All</Text></TouchableOpacity>

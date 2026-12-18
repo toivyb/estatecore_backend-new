@@ -160,6 +160,11 @@ export const portalService = {
 // ══════════════════════════════════════════════
 // AI INSIGHTS SERVICE
 // ══════════════════════════════════════════════
+export const assistantService = {
+  ask: (question) => apiClient.post('/assistant/ask', { question }),
+  suggestions: () => apiClient.get('/assistant/suggestions'),
+};
+
 export const aiService = {
   // Tenant insights
   tenantScore:   (tid)  => apiClient.get(`/ai/tenant/${tid}/lease-score`),
@@ -359,4 +364,12 @@ export const payMethodService = {
   remove:  ()  => apiClient.delete('/payments/methods'),
   autopay: (enabled, consent_version) => apiClient.put('/payments/autopay', { enabled, consent_version }),
   consent: () => apiClient.get('/payments/autopay/consent'),
+};
+
+// Tenant door codes (tenant chooses own 4-digit code; admin set/reset/revoke per lease).
+// The server never returns the code itself, only its status.
+export const doorCodeService = {
+  list:   (filters = {}) => { const q = new URLSearchParams(filters).toString(); return apiClient.get(`/door-codes${q ? '?' + q : ''}`); },
+  set:    (d)  => apiClient.post('/door-codes', d),          // { code, lease_id? (admin), password? (tenant changing) }
+  revoke: (id) => apiClient.delete(`/door-codes/${id}`),
 };
